@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Claude Server Guardian Monitor every 5 minutes
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=5min
+AccuracySec=15s
+Unit=claude-guardian-monitor.service
+
+[Install]
+WantedBy=timers.target

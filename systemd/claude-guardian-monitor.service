@@ -1,0 +1,9 @@
+[Unit]
+Description=Claude Server Guardian - Autonomous Security & Error Monitor
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/claude-guardian/guardian-monitor.sh
+StandardOutput=journal
+StandardError=journal

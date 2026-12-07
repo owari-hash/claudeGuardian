@@ -1,0 +1,4 @@
+# Add IPs that must NEVER be banned (one per line)
+127.0.0.1
+# Your office / home static IP:
+# 203.0.113.10
