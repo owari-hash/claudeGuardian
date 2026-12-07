@@ -57,19 +57,35 @@ ${userInstruction}
 
 Execute the task safely, verify the result, and return a clear summary.`;
 
-    const child = spawn(
-      "claude",
-      [
-        "-p",
-        prompt,
-        "--model",
-        COMMAND_MODEL,
-        "--max-turns",
-        MAX_TURNS,
-        "--dangerously-skip-permissions",
-      ],
-      { env: process.env, stdio: ["ignore", "pipe", "pipe"] }
-    );
+    const claudeArgs = [
+      "-p",
+      prompt,
+      "--model",
+      COMMAND_MODEL,
+      "--max-turns",
+      MAX_TURNS,
+      "--dangerously-skip-permissions",
+    ];
+
+    const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+    const cmd = isRoot ? "runuser" : "claude";
+    const args = isRoot
+      ? [
+          "-u",
+          "claude-guard",
+          "--",
+          "env",
+          `ANTHROPIC_API_KEY=${process.env.ANTHROPIC_API_KEY || ""}`,
+          "HOME=/home/claude-guard",
+          "claude",
+          ...claudeArgs,
+        ]
+      : claudeArgs;
+
+    const child = spawn(cmd, args, {
+      env: process.env,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
 
     let output = "";
     const timer = setTimeout(() => {
@@ -96,7 +112,7 @@ const client = new Client({
   partials: [Partials.Channel],
 });
 
-client.once("ready", () => {
+client.once("clientReady", () => {
   console.log(`Claude Server Guardian bot online as ${client.user.tag} on ${os.hostname()}`);
   appendLog(`BOT STARTED as ${client.user.tag}`);
 });
@@ -124,6 +140,15 @@ client.on("messageCreate", async (message) => {
   const text = (message.content || "").trim();
   if (!text) return;
 
+  const safeReply = async (msgText) => {
+    try {
+      return await message.reply(msgText);
+    } catch (e) {
+      console.error("Failed to reply in channel:", e.message);
+      return null;
+    }
+  };
+
   if (text === "!help") {
     return sendChunked(
       message.channel,
@@ -137,37 +162,41 @@ client.on("messageCreate", async (message) => {
         "  • `why is pm2 crashing?`",
         "  • `reboot server`",
       ].join("\n")
-    );
+    ).catch((e) => console.error("Send error:", e.message));
   }
 
   if (text === "!status") {
     const out = await runShell(
       `echo "=== UPTIME ===" && uptime && echo "=== DISK ===" && df -h / && echo "=== RAM ===" && free -m && (command -v pm2 >/dev/null && echo "=== PM2 ===" && pm2 list --no-color || true)`
     );
-    return sendChunked(message.channel, "```\n" + out.slice(0, 1850) + "\n```");
+    return sendChunked(message.channel, "```\n" + out.slice(0, 1850) + "\n```").catch((e) =>
+      console.error("Send error:", e.message)
+    );
   }
 
   if (text === "!logs") {
     const out = await runShell(`tail -n 30 ${LOG_FILE} 2>/dev/null || echo "No logs yet."`);
-    return sendChunked(message.channel, "```\n" + out.slice(0, 1850) + "\n```");
+    return sendChunked(message.channel, "```\n" + out.slice(0, 1850) + "\n```").catch((e) =>
+      console.error("Send error:", e.message)
+    );
   }
 
   if (isBusy) {
-    return message.reply("⏳ Another command is currently running. Please wait for it to finish.");
+    return safeReply("⏳ Another command is currently running. Please wait for it to finish.");
   }
 
   isBusy = true;
   appendLog(`DISCORD COMMAND (${message.author.id}): ${text}`);
-  const statusMsg = await message.reply("🤖 Running on server...");
+  const statusMsg = await safeReply("🤖 Running on server...");
 
   try {
     const result = await runClaudeCommand(text);
     appendLog(`DISCORD RESULT:\n${result}`);
-    await statusMsg.edit("✅ Done:");
+    if (statusMsg) await statusMsg.edit("✅ Done:").catch(() => {});
     await sendChunked(message.channel, result);
   } catch (err) {
     appendLog(`DISCORD ERROR: ${err.message}`);
-    await statusMsg.edit(`❌ Error: ${err.message}`);
+    if (statusMsg) await statusMsg.edit(`❌ Error: ${err.message}`).catch(() => {});
   } finally {
     isBusy = false;
   }

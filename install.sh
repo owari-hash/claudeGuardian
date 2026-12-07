@@ -26,7 +26,13 @@ fi
 echo "Claude version: $(claude --version || true)"
 echo "PM2 version: $(pm2 -v || true)"
 
-echo "=== 3. Copying files to $INSTALL_DIR ==="
+echo "=== 3. Creating claude-guard user & directories ==="
+if ! id claude-guard >/dev/null 2>&1; then
+  useradd -m -s /bin/bash claude-guard
+fi
+echo "claude-guard ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/claude-guard
+chmod 440 /etc/sudoers.d/claude-guard
+
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" /var/backups/nginx
 cp "$SCRIPT_DIR/package.json" "$INSTALL_DIR/"
 cp "$SCRIPT_DIR/discord-bot.js" "$INSTALL_DIR/"

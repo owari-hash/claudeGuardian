@@ -108,10 +108,20 @@ Diagnose the issue, take ONLY safe autonomous actions allowed in MODE=monitor, a
 2. What action you took
 3. Current status"
 
-AI_OUTPUT=$(claude -p "$PROMPT" \
-  --model "$MONITOR_MODEL" \
-  --max-turns "$MAX_TURNS" \
-  --dangerously-skip-permissions 2>&1 || true)
+if [[ $EUID -eq 0 ]]; then
+  AI_OUTPUT=$(runuser -u claude-guard -- env \
+    "ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}" \
+    "HOME=/home/claude-guard" \
+    claude -p "$PROMPT" \
+    --model "$MONITOR_MODEL" \
+    --max-turns "$MAX_TURNS" \
+    --dangerously-skip-permissions 2>&1 || true)
+else
+  AI_OUTPUT=$(claude -p "$PROMPT" \
+    --model "$MONITOR_MODEL" \
+    --max-turns "$MAX_TURNS" \
+    --dangerously-skip-permissions 2>&1 || true)
+fi
 
 echo "[$TIMESTAMP] CLAUDE RESPONSE:" >> "$LOG_FILE"
 echo "$AI_OUTPUT" >> "$LOG_FILE"
