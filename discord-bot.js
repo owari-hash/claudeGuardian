@@ -1,4 +1,4 @@
-require("dotenv").config({ path: "/etc/claude-guardian/env" });
+require("dotenv").config({ path: "/etc/claude-guardian/env", override: true });
 
 const { Client, GatewayIntentBits, Partials } = require("discord.js");
 const { exec, spawn } = require("child_process");
@@ -75,7 +75,7 @@ Execute the task safely, verify the result, and return a clear summary.`;
           "claude-guard",
           "--",
           "env",
-          `ANTHROPIC_API_KEY=${process.env.ANTHROPIC_API_KEY || ""}`,
+          `ANTHROPIC_API_KEY=${(process.env.ANTHROPIC_API_KEY || "").trim()}`,
           "HOME=/home/claude-guard",
           "claude",
           ...claudeArgs,
