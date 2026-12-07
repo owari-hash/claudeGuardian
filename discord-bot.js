@@ -6,14 +6,18 @@ const fs = require("fs");
 const os = require("os");
 
 const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
-const ALLOWED_USER_ID = process.env.ALLOWED_DISCORD_USER_ID;
-const CONTROL_CHANNEL_ID = process.env.DISCORD_CONTROL_CHANNEL_ID;
+const ALLOWED_USER_IDS = (process.env.ALLOWED_DISCORD_USER_ID || "")
+  .split(",")
+  .map((s) => s.trim())
+  .filter(Boolean);
+const ALLOW_ALL_IN_CONTROL_CHANNEL = ALLOWED_USER_IDS.includes("*");
+const CONTROL_CHANNEL_ID = (process.env.DISCORD_CONTROL_CHANNEL_ID || "").trim();
 const COMMAND_MODEL = process.env.CLAUDE_COMMAND_MODEL || "sonnet";
 const MAX_TURNS = String(process.env.CLAUDE_COMMAND_MAX_TURNS || "20");
 const POLICY_FILE = "/etc/claude-guardian/POLICY.md";
 const LOG_FILE = "/var/log/claude-guardian.log";
 
-if (!BOT_TOKEN || !ALLOWED_USER_ID) {
+if (!BOT_TOKEN || ALLOWED_USER_IDS.length === 0) {
   console.error("Missing DISCORD_BOT_TOKEN or ALLOWED_DISCORD_USER_ID in /etc/claude-guardian/env");
   process.exit(1);
 }
@@ -99,14 +103,21 @@ client.once("ready", () => {
 
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
-  if (message.author.id !== ALLOWED_USER_ID.trim()) {
-    console.log(`Ignored message from unauthorized user: ${message.author.id} (expected ${ALLOWED_USER_ID.trim()})`);
+
+  // If CONTROL_CHANNEL_ID is set, only accept messages in that channel or DMs
+  if (CONTROL_CHANNEL_ID && message.guild && message.channel.id !== CONTROL_CHANNEL_ID) {
     return;
   }
 
-  // If CONTROL_CHANNEL_ID is set, only accept messages in that channel or DMs
-  if (CONTROL_CHANNEL_ID && message.guild && message.channel.id !== CONTROL_CHANNEL_ID.trim()) {
-    console.log(`Ignored message in channel: ${message.channel.id} (expected ${CONTROL_CHANNEL_ID.trim()})`);
+  // Allow specific user ID(s), or "*" ONLY inside the designated guild control channel
+  const isAllowedUser =
+    ALLOWED_USER_IDS.includes(message.author.id) ||
+    (ALLOW_ALL_IN_CONTROL_CHANNEL && Boolean(message.guild && CONTROL_CHANNEL_ID));
+
+  if (!isAllowedUser) {
+    console.log(
+      `Ignored message from unauthorized user: ${message.author.id} (${message.author.username})`,
+    );
     return;
   }
 
