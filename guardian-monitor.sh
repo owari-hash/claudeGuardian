@@ -44,7 +44,7 @@ if command -v pm2 >/dev/null 2>&1; then
     let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{
       try {
         const list = JSON.parse(d || "[]");
-        const bad = list.filter(p => p.pm2_env?.status !== "online")
+        const bad = list.filter(p => p.name !== "claude-guardian-monitor" && p.pm2_env?.status !== "online")
           .map(p => `${p.name}:${p.pm2_env?.status}(restarts=${p.pm2_env?.restart_time})`);
         if (bad.length) console.log(bad.join(", "));
       } catch {}
