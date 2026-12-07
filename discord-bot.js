@@ -12,10 +12,11 @@ const ALLOWED_USER_IDS = (process.env.ALLOWED_DISCORD_USER_ID || "")
   .filter(Boolean);
 const ALLOW_ALL_IN_CONTROL_CHANNEL = ALLOWED_USER_IDS.includes("*");
 const CONTROL_CHANNEL_ID = (process.env.DISCORD_CONTROL_CHANNEL_ID || "").trim();
-const COMMAND_MODEL = process.env.CLAUDE_COMMAND_MODEL || "sonnet";
-const MAX_TURNS = String(process.env.CLAUDE_COMMAND_MAX_TURNS || "20");
-const POLICY_FILE = "/etc/claude-guardian/POLICY.md";
+const COMMAND_MODEL = (process.env.CLAUDE_COMMAND_MODEL || "haiku").trim();
+const HEAVY_MODEL = (process.env.CLAUDE_HEAVY_MODEL || "sonnet").trim();
+const MAX_TURNS = String(process.env.CLAUDE_COMMAND_MAX_TURNS || "12").trim();
 const LOG_FILE = "/var/log/claude-guardian.log";
+const HEAVY_TASK_RE = /\b(nginx|ssl|certbot|code|debug|fix|create|build|deploy|mongo|database|redis|sonnet)\b/i;
 
 if (!BOT_TOKEN || ALLOWED_USER_IDS.length === 0) {
   console.error("Missing DISCORD_BOT_TOKEN or ALLOWED_DISCORD_USER_ID in /etc/claude-guardian/env");
@@ -48,21 +49,23 @@ function runShell(cmd) {
 
 function runClaudeCommand(userInstruction) {
   return new Promise((resolve) => {
-    const prompt = `MODE=command
-Read and strictly follow ${POLICY_FILE}.
-Host: ${os.hostname()}
+    const model = HEAVY_TASK_RE.test(userInstruction) ? HEAVY_MODEL : COMMAND_MODEL;
+    const prompt = `You are Server Guardian on Ubuntu host ${os.hostname()} running as claude-guard (passwordless sudo).
+Rules:
+- Reply in the SAME language as the user (Mongolian if Mongolian, English if English).
+- If casual greeting/chat, reply naturally and briefly without running tools.
+- For root services (pm2, nginx, certbot, systemctl, ufw, reboot), use sudo (e.g. sudo pm2 list).
+- Before editing /etc/nginx/*, back up to /var/backups/nginx/ and run sudo nginx -t (rollback if failed).
+- Never drop DBs without explicit confirmation.
 
-Message from verified Discord admin:
-${userInstruction}
-
-Reply in the same language as the message (Mongolian if Mongolian, English if English).
-If it's a casual chat/greeting, reply naturally and briefly. If it's a server task, execute it safely, verify the result, and give a concise summary.`;
+User message:
+${userInstruction}`;
 
     const claudeArgs = [
       "-p",
       prompt,
       "--model",
-      COMMAND_MODEL,
+      model,
       "--max-turns",
       MAX_TURNS,
       "--dangerously-skip-permissions",
@@ -155,15 +158,19 @@ client.on("messageCreate", async (message) => {
       message.channel,
       [
         "**Claude Server Guardian Commands:**",
-        "- `!status` — Instant server health check ($0 AI cost)",
-        "- `!logs` — Last 30 lines of `/var/log/claude-guardian.log` ($0 AI cost)",
-        "- Any natural-language command — Executed by Claude, e.g.:",
-        "  • `git pull, build, and reload pm2 for turees`",
-        "  • `update nginx and add ssl for parking.zevtabs.mn on port 3002`",
-        "  • `why is pm2 crashing?`",
-        "  • `reboot server`",
+        "- `!status` — Instant server health check ($0, <1s)",
+        "- `!pm2` — Instant `pm2 list` ($0, <1s)",
+        "- `!logs` — Last 30 lines of `/var/log/claude-guardian.log` ($0, <1s)",
+        "- Any natural-language command — Executed by Claude (Haiku for fast ops, Sonnet for Nginx/SSL/debug)",
       ].join("\n")
     ).catch((e) => console.error("Send error:", e.message));
+  }
+
+  if (text === "!pm2") {
+    const out = await runShell(`pm2 list --no-color`);
+    return sendChunked(message.channel, "```\n" + out.slice(0, 1850) + "\n```").catch((e) =>
+      console.error("Send error:", e.message)
+    );
   }
 
   if (text === "!status") {
