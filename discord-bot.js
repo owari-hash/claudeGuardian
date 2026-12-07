@@ -99,10 +99,14 @@ client.once("ready", () => {
 
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
-  if (message.author.id !== ALLOWED_USER_ID) return;
+  if (message.author.id !== ALLOWED_USER_ID.trim()) {
+    console.log(`Ignored message from unauthorized user: ${message.author.id} (expected ${ALLOWED_USER_ID.trim()})`);
+    return;
+  }
 
   // If CONTROL_CHANNEL_ID is set, only accept messages in that channel or DMs
-  if (CONTROL_CHANNEL_ID && message.guild && message.channel.id !== CONTROL_CHANNEL_ID) {
+  if (CONTROL_CHANNEL_ID && message.guild && message.channel.id !== CONTROL_CHANNEL_ID.trim()) {
+    console.log(`Ignored message in channel: ${message.channel.id} (expected ${CONTROL_CHANNEL_ID.trim()})`);
     return;
   }
 
