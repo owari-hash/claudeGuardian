@@ -19,7 +19,7 @@ if [[ -f "$ENV_FILE" ]]; then
 fi
 
 MONITOR_MODEL="${CLAUDE_MONITOR_MODEL:-haiku}"
-MAX_TURNS="${CLAUDE_MONITOR_MAX_TURNS:-8}"
+MAX_TURNS="${CLAUDE_MONITOR_MAX_TURNS:-15}"
 
 ISSUES=()
 SNAPSHOT=""
@@ -77,6 +77,12 @@ if command -v pm2 >/dev/null 2>&1; then
     ISSUES+=("PM2: $PM2_BAD")
     SNAPSHOT+=$'\n=== PM2 ===\n'"$(pm2 list --no-color 2>/dev/null || true)"
     SNAPSHOT+=$'\n=== PM2 ERR LOGS (last 60 lines) ===\n'"$(pm2 logs --err --lines 60 --nostream --raw 2>/dev/null | tail -n 60 || true)"
+  fi
+  # Check PM2 logs modified in last 6 minutes for DB disconnects / fatal errors
+  PM2_LOG_HITS=$(find /root/.pm2/logs -type f -mmin -6 -name "*.log" 2>/dev/null | xargs -r tail -n 40 2>/dev/null | grep -E "\[DB:.*disconnected|MongoNetworkError|ECONNREFUSED|UnhandledRejection|FATAL|Cannot find module|SyntaxError" | tail -n 15 || true)
+  if [[ -n "$PM2_LOG_HITS" ]]; then
+    ISSUES+=("PM2_LOG_ERROR: recent DB disconnect or runtime error")
+    SNAPSHOT+=$'\n=== RECENT PM2 LOG ERRORS ===\n'"$PM2_LOG_HITS"
   fi
 fi
 
@@ -177,6 +183,15 @@ if [[ -f "$BUILD_LOG" ]]; then
   fi
 fi
 
+# 7. SSL certificate expiry check (< 14 days)
+if command -v certbot >/dev/null 2>&1; then
+  EXPIRING_SSL=$(certbot certificates 2>/dev/null | awk '/Certificate Name:/{name=$3} /VALID: [0-9]+ days/{if ($2+0 < 14) print name"("$2"d)"}' || true)
+  if [[ -n "$EXPIRING_SSL" ]]; then
+    ISSUES+=("SSL_EXPIRING: $EXPIRING_SSL")
+    SNAPSHOT+=$'\n=== EXPIRING SSL CERTS ===\n'"$EXPIRING_SSL"
+  fi
+fi
+
 # Exit silently with $0 AI cost if server is healthy
 if [[ ${#ISSUES[@]} -eq 0 ]]; then
   exit 0
@@ -267,8 +282,14 @@ if [[ -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCORD_ALERT_CHANNEL_ID:-}" ]]; then
       }]
     }));
   ' "$(hostname)" "$ISSUE_SUMMARY" "$AI_OUTPUT")
-  curl -sS -X POST "https://discord.com/api/v10/channels/${DISCORD_ALERT_CHANNEL_ID}/messages" \
+  RESP=$(curl -sS -w "\nHTTP_CODE:%{http_code}" -X POST "https://discord.com/api/v10/channels/${DISCORD_ALERT_CHANNEL_ID}/messages" \
     -H "Authorization: Bot ${DISCORD_BOT_TOKEN}" \
     -H "Content-Type: application/json" \
-    -d "$PAYLOAD" >/dev/null || true
+    -d "$PAYLOAD" 2>&1 || true)
+  HTTP_CODE=$(printf '%s' "$RESP" | awk -F: '/HTTP_CODE:/{print $2}')
+  if [[ "$HTTP_CODE" != "200" && "$HTTP_CODE" != "201" ]]; then
+    echo "[$TIMESTAMP] DISCORD ALERT FAILED ($HTTP_CODE): $RESP" >> "$LOG_FILE"
+  else
+    echo "[$TIMESTAMP] DISCORD ALERT SENT OK ($HTTP_CODE)" >> "$LOG_FILE"
+  fi
 fi
