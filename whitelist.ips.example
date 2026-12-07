@@ -1,4 +1,8 @@
 # Add IPs that must NEVER be banned (one per line)
 127.0.0.1
-# Your office / home static IP:
+# MongoDB ReplicaSet IPs:
+103.236.194.89
+103.143.40.181
+202.170.69.130
+# Your office / home / coworkers Termius IPs:
 # 203.0.113.10
