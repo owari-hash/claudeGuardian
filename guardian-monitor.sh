@@ -38,8 +38,8 @@ if [[ -n "$MEM_WARN" ]]; then
   SNAPSHOT+=$'\n=== MEMORY ===\n'"$(free -m)"
 fi
 
-# 2b. CPU usage check (>= 90% sustained over 2s)
-CPU_USED=$(top -bn2 -d 1 | grep "Cpu(s)" | tail -n1 | awk -F'id,' '{split($1,a,","); sub(/.* /,"",a[length(a)]); printf "%.0f", 100 - a[length(a)]}' 2>/dev/null || echo "0")
+# 2b. CPU usage check (>= 90% sustained over 0.5s via /proc/stat)
+CPU_USED=$(node -e 'const fs=require("fs");const r=()=>{const a=fs.readFileSync("/proc/stat","utf8").split("\n")[0].trim().split(/\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},500)' 2>/dev/null || echo "0")
 if [[ "${CPU_USED:-0}" -ge 90 ]]; then
   ISSUES+=("CPU: ${CPU_USED}% used")
   SNAPSHOT+=$'\n=== TOP CPU PROCESSES ===\n'"$(ps -eo pid,ppid,cmd,%cpu,%mem --sort=-%cpu | head -n 12)"
@@ -201,7 +201,7 @@ if [[ -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCORD_ALERT_CHANNEL_ID:-}" ]]; then
     try {
       disk = parseInt(execSync("df -P / | awk '\''NR==2{gsub(/%/,\"\",$5);print $5}'\''").toString().trim()) || 0;
       mem = parseInt(execSync("free -m | awk '\''NR==2{printf \"%.0f\", ($3/$2)*100}'\''").toString().trim()) || 0;
-      cpu = parseInt(execSync("top -bn1 | grep \"Cpu(s)\" | awk -F\"id,\" '\''{split($1,a,\",\"); sub(/.* /,\"\",a[length(a)]); printf \"%.0f\", 100 - a[length(a)]}'\''").toString().trim()) || 0;
+      cpu = parseInt(execSync("node -e '\''const fs=require(\"fs\");const r=()=>{const a=fs.readFileSync(\"/proc/stat\",\"utf8\").split(\"\\n\")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)'\''").toString().trim()) || 0;
     } catch {}
     const chartCfg = {
       type: "bar",

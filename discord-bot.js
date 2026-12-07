@@ -176,19 +176,23 @@ client.on("messageCreate", async (message) => {
   if (text === "!status") {
     try {
       const raw = await runShell(`
-        CPU=$(top -bn1 | grep "Cpu(s)" | awk -F'id,' '{split($1,a,","); sub(/.* /,"",a[length(a)]); printf "%.0f", 100 - a[length(a)]}' 2>/dev/null || echo 0)
-        MEM=$(free -m | awk 'NR==2{printf "%.0f", ($3/$2)*100}' 2>/dev/null || echo 0)
-        DISK=$(df -P / | awk 'NR==2{gsub(/%/,"",$5);print $5}' 2>/dev/null || echo 0)
+        CPU=$(node -e 'const fs=require("fs");const r=()=>{const a=fs.readFileSync("/proc/stat","utf8").split("\\n")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)' 2>/dev/null || echo 0)
+        CORES=$(nproc 2>/dev/null || echo 1)
+        MEM_INFO=$(free -m | awk 'NR==2{printf "%.0f|%.1f/%.1f GB", ($3/$2)*100, $3/1024, $2/1024}' 2>/dev/null || echo "0|n/a")
+        DISK_INFO=$(df -BG -P / | awk 'NR==2{gsub(/G/,"",$2);gsub(/G/,"",$3);gsub(/G/,"",$4);gsub(/%/,"",$5);printf "%s|%s/%s GB (%s GB free)", $5, $3, $2, $4}' 2>/dev/null || echo "0|n/a")
         UP=$(uptime -p 2>/dev/null || uptime | awk -F',' '{print $1}')
         PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})' 2>/dev/null || echo "n/a")
-        printf "%s|%s|%s|%s|%s" "\${CPU:-0}" "\${MEM:-0}" "\${DISK:-0}" "\${UP:-n/a}" "\${PM2_OK:-n/a}"
+        printf "%s|%s|%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM_INFO:-0|n/a}" "\${DISK_INFO:-0|n/a}" "\${UP:-n/a}" "\${PM2_OK:-n/a}"
       `);
       const parts = raw.trim().split("|");
       const cpu = Number(parts[0]) || 0;
-      const mem = Number(parts[1]) || 0;
-      const disk = Number(parts[2]) || 0;
-      const up = (parts[3] || "n/a").slice(0, 100);
-      const pm2Ok = (parts[4] || "n/a").slice(0, 50);
+      const cores = parts[1] || "1";
+      const mem = Number(parts[2]) || 0;
+      const memDetail = parts[3] || "n/a";
+      const disk = Number(parts[4]) || 0;
+      const diskDetail = parts[5] || "n/a";
+      const up = (parts[6] || "n/a").slice(0, 100);
+      const pm2Ok = (parts[7] || "n/a").slice(0, 50);
       const bar = (pct) => {
         const n = Math.max(0, Math.min(10, Math.round(pct / 10)));
         return "█".repeat(n) + "░".repeat(10 - n) + ` ${pct}%`;
@@ -196,7 +200,7 @@ client.on("messageCreate", async (message) => {
       const chartCfg = {
         type: "bar",
         data: {
-          labels: ["CPU %", "RAM %", "Disk %"],
+          labels: [`CPU % (${cores} cores)`, `RAM % (${memDetail})`, `Disk %`],
           datasets: [{ label: os.hostname(), data: [cpu, mem, disk], backgroundColor: ["#22c55e", "#3b82f6", "#f59e0b"] }],
         },
         options: { scales: { yAxes: [{ ticks: { beginAtZero: true, max: 100 } }] }, legend: { display: false } },
@@ -205,9 +209,9 @@ client.on("messageCreate", async (message) => {
         .setTitle(`📊 Server Status — ${os.hostname()}`)
         .setColor(cpu > 85 || disk > 85 ? 0xef4444 : 0x22c55e)
         .addFields(
-          { name: "CPU", value: `\`${bar(cpu)}\``, inline: true },
-          { name: "RAM", value: `\`${bar(mem)}\``, inline: true },
-          { name: "Disk", value: `\`${bar(disk)}\``, inline: true },
+          { name: `CPU (${cores} cores)`, value: `\`${bar(cpu)}\``, inline: true },
+          { name: "RAM", value: `\`${bar(mem)}\`\n${memDetail}`, inline: true },
+          { name: "Storage (/)", value: `\`${bar(disk)}\`\n${diskDetail}`, inline: true },
           { name: "PM2 Online", value: String(pm2Ok || "n/a"), inline: true },
           { name: "Uptime", value: String(up || "n/a"), inline: true }
         )
