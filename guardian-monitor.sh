@@ -38,15 +38,38 @@ if [[ -n "$MEM_WARN" ]]; then
   SNAPSHOT+=$'\n=== MEMORY ===\n'"$(free -m)"
 fi
 
-# 3. PM2 process health
+# 2b. CPU usage check (>= 90% sustained over 2s)
+CPU_USED=$(top -bn2 -d 1 | grep "Cpu(s)" | tail -n1 | awk -F'id,' '{split($1,a,","); sub(/.* /,"",a[length(a)]); printf "%.0f", 100 - a[length(a)]}' 2>/dev/null || echo "0")
+if [[ "${CPU_USED:-0}" -ge 90 ]]; then
+  ISSUES+=("CPU: ${CPU_USED}% used")
+  SNAPSHOT+=$'\n=== TOP CPU PROCESSES ===\n'"$(ps -eo pid,ppid,cmd,%cpu,%mem --sort=-%cpu | head -n 12)"
+fi
+
+# 3. PM2 process health (stopped/errored OR restart spike >= 3 in 5 min)
 if command -v pm2 >/dev/null 2>&1; then
   PM2_BAD=$(pm2 jlist 2>/dev/null | node -e '
+    const fs = require("fs");
+    const stateFile = "/tmp/claude-guardian-pm2-restarts.json";
+    let prev = {};
+    try { prev = JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch {}
     let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{
       try {
-        const list = JSON.parse(d || "[]");
-        const bad = list.filter(p => p.name !== "claude-guardian-monitor" && p.pm2_env?.status !== "online")
-          .map(p => `${p.name}:${p.pm2_env?.status}(restarts=${p.pm2_env?.restart_time})`);
-        if (bad.length) console.log(bad.join(", "));
+        const list = JSON.parse(d || "[]").filter(p => p.name !== "claude-guardian-monitor");
+        const next = {};
+        const issues = [];
+        for (const p of list) {
+          const key = `${p.name}:${p.pm_id}`;
+          const restarts = p.pm2_env?.restart_time || 0;
+          next[key] = restarts;
+          const delta = prev[key] !== undefined ? restarts - prev[key] : 0;
+          if (p.pm2_env?.status !== "online") {
+            issues.push(`${p.name}:${p.pm2_env?.status}(restarts=${restarts})`);
+          } else if (delta >= 3) {
+            issues.push(`${p.name}:restart_spike(+${delta} in 5m)`);
+          }
+        }
+        try { fs.writeFileSync(stateFile, JSON.stringify(next)); } catch {}
+        if (issues.length) console.log(issues.join(", "));
       } catch {}
     });
   ' || true)
@@ -57,7 +80,17 @@ if command -v pm2 >/dev/null 2>&1; then
   fi
 fi
 
-# 4. Nginx error spike / config check
+# 3b. MongoDB & Redis health (if installed)
+for svc in mongod redis-server; do
+  if systemctl list-unit-files "${svc}.service" 2>/dev/null | grep -q "${svc}"; then
+    if ! systemctl is-active --quiet "$svc"; then
+      ISSUES+=("SERVICE_DOWN: $svc is not active")
+      SNAPSHOT+=$'\n=== '"$svc"$' STATUS ===\n'"$(systemctl status "$svc" --no-pager -n 15 2>&1 || true)"
+    fi
+  fi
+done
+
+# 4. Nginx error spike / config check / dead proxy_pass upstreams
 if command -v nginx >/dev/null 2>&1; then
   if ! nginx -t >/dev/null 2>&1; then
     ISSUES+=("NGINX: nginx -t failed")
@@ -65,10 +98,27 @@ if command -v nginx >/dev/null 2>&1; then
   fi
   if [[ -f /var/log/nginx/error.log ]]; then
     ERR_COUNT=$(tail -n 200 /var/log/nginx/error.log 2>/dev/null | grep -cE "\[(emerg|alert|crit|error)\]" || true)
-    if [[ "${ERR_COUNT:-0}" -ge 15 ]]; then
+    if [[ "${ERR_COUNT:-0}" -ge 5 ]]; then
       ISSUES+=("NGINX_ERRORS: $ERR_COUNT recent errors in error.log")
-      SNAPSHOT+=$'\n=== NGINX ERROR LOG (last 40) ===\n'"$(tail -n 40 /var/log/nginx/error.log 2>/dev/null || true)"
+      SNAPSHOT+=$'\n=== NGINX ERROR LOG (last 30) ===\n'"$(tail -n 30 /var/log/nginx/error.log 2>/dev/null || true)"
     fi
+  fi
+  # Check if any Nginx proxy_pass 127.0.0.1:PORT has no listener
+  DEAD_PORTS=$(node -e '
+    const fs = require("fs");
+    const { execSync } = require("child_process");
+    try {
+      const listening = execSync("ss -tln", { encoding: "utf8" });
+      const nginxConf = execSync("nginx -T 2>/dev/null || true", { encoding: "utf8", maxBuffer: 5*1024*1024 });
+      const matches = [...nginxConf.matchAll(/proxy_pass\s+https?:\/\/(?:127\.0\.0\.1|localhost):(\d+)/g)];
+      const ports = [...new Set(matches.map(m => m[1]))];
+      const dead = ports.filter(p => !new RegExp(`:${p}\\b`).test(listening));
+      if (dead.length) console.log(dead.join(", "));
+    } catch {}
+  ' 2>/dev/null || true)
+  if [[ -n "$DEAD_PORTS" ]]; then
+    ISSUES+=("NGINX_DEAD_UPSTREAM: ports not listening ($DEAD_PORTS)")
+    SNAPSHOT+=$'\n=== NGINX DEAD PORTS ===\n'"$DEAD_PORTS"
   fi
 fi
 
@@ -91,6 +141,19 @@ fi
 
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 ISSUE_SUMMARY=$(printf '%s; ' "${ISSUES[@]}")
+
+# Cooldown deduplication: avoid repeating the exact same alert within 30 minutes
+ALERT_HASH=$(printf '%s' "$ISSUE_SUMMARY" | md5sum | awk '{print $1}')
+COOLDOWN_FILE="/tmp/claude-guardian-alert-${ALERT_HASH}"
+if [[ -f "$COOLDOWN_FILE" ]]; then
+  LAST_TS=$(cat "$COOLDOWN_FILE" 2>/dev/null || echo "0")
+  NOW_TS=$(date +%s)
+  if (( NOW_TS - LAST_TS < 1800 )); then
+    exit 0
+  fi
+fi
+date +%s > "$COOLDOWN_FILE"
+
 echo "[$TIMESTAMP] ANOMALY DETECTED: $ISSUE_SUMMARY" >> "$LOG_FILE"
 
 PROMPT="MODE=monitor
@@ -103,10 +166,10 @@ $ISSUE_SUMMARY
 Bounded system snapshot:
 $SNAPSHOT
 
-Diagnose the issue, take ONLY safe autonomous actions allowed in MODE=monitor, and output a concise summary (max 15 lines) of:
-1. What happened
-2. What action you took
-3. Current status"
+Diagnose the issue, take ONLY safe autonomous actions allowed in MODE=monitor, and output a VERY concise bullet summary (max 8 lines, easy to read) with:
+- Problem: ...
+- Action taken: ...
+- Next step (if human needed): ..."
 
 if [[ $EUID -eq 0 ]]; then
   AI_OUTPUT=$(runuser -u claude-guard -- env \
@@ -127,10 +190,41 @@ echo "[$TIMESTAMP] CLAUDE RESPONSE:" >> "$LOG_FILE"
 echo "$AI_OUTPUT" >> "$LOG_FILE"
 echo "----------------------------------------" >> "$LOG_FILE"
 
-# Send alert to Discord if configured
+# Send Rich Embed + Graph Alert to Discord if configured
 if [[ -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCORD_ALERT_CHANNEL_ID:-}" ]]; then
-  SHORT_MSG=$(printf "🚨 **Server Alert (%s)**\n**Detected:** %s\n\n%s" "$(hostname)" "$ISSUE_SUMMARY" "$AI_OUTPUT" | head -c 1900)
-  PAYLOAD=$(node -e 'console.log(JSON.stringify({content: process.argv[1]}))' "$SHORT_MSG")
+  PAYLOAD=$(node -e '
+    const { execSync } = require("child_process");
+    const host = process.argv[1];
+    const summary = process.argv[2];
+    const aiOut = process.argv[3].slice(0, 1800);
+    let disk = 0, mem = 0, cpu = 0;
+    try {
+      disk = parseInt(execSync("df -P / | awk '\''NR==2{gsub(/%/,\"\",$5);print $5}'\''").toString().trim()) || 0;
+      mem = parseInt(execSync("free -m | awk '\''NR==2{printf \"%.0f\", ($3/$2)*100}'\''").toString().trim()) || 0;
+      cpu = parseInt(execSync("top -bn1 | grep \"Cpu(s)\" | awk -F\"id,\" '\''{split($1,a,\",\"); sub(/.* /,\"\",a[length(a)]); printf \"%.0f\", 100 - a[length(a)]}'\''").toString().trim()) || 0;
+    } catch {}
+    const chartCfg = {
+      type: "bar",
+      data: {
+        labels: ["CPU %", "RAM %", "Disk %"],
+        datasets: [{ label: host, data: [cpu, mem, disk], backgroundColor: ["#ef4444", "#f59e0b", "#3b82f6"] }]
+      },
+      options: { scales: { yAxes: [{ ticks: { beginAtZero: true, max: 100 } }] }, legend: { display: false } }
+    };
+    const chartUrl = "https://quickchart.io/chart?w=500&h=240&bkg=white&c=" + encodeURIComponent(JSON.stringify(chartCfg));
+    console.log(JSON.stringify({
+      embeds: [{
+        title: `🚨 Server Alert — ${host}`,
+        color: 15158332,
+        fields: [
+          { name: "Detected", value: summary.slice(0, 1000) || "Anomaly", inline: false },
+          { name: "Diagnosis & Action", value: aiOut || "No output", inline: false }
+        ],
+        image: { url: chartUrl },
+        timestamp: new Date().toISOString()
+      }]
+    }));
+  ' "$(hostname)" "$ISSUE_SUMMARY" "$AI_OUTPUT")
   curl -sS -X POST "https://discord.com/api/v10/channels/${DISCORD_ALERT_CHANNEL_ID}/messages" \
     -H "Authorization: Bot ${DISCORD_BOT_TOKEN}" \
     -H "Content-Type: application/json" \

@@ -1,6 +1,6 @@
 require("dotenv").config({ path: "/etc/claude-guardian/env", override: true });
 
-const { Client, GatewayIntentBits, Partials } = require("discord.js");
+const { Client, GatewayIntentBits, Partials, EmbedBuilder } = require("discord.js");
 const { exec, spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -174,12 +174,40 @@ client.on("messageCreate", async (message) => {
   }
 
   if (text === "!status") {
-    const out = await runShell(
-      `echo "=== UPTIME ===" && uptime && echo "=== DISK ===" && df -h / && echo "=== RAM ===" && free -m && (command -v pm2 >/dev/null && echo "=== PM2 ===" && pm2 list --no-color || true)`
-    );
-    return sendChunked(message.channel, "```\n" + out.slice(0, 1850) + "\n```").catch((e) =>
-      console.error("Send error:", e.message)
-    );
+    const raw = await runShell(`
+      CPU=$(top -bn1 | grep "Cpu(s)" | awk -F'id,' '{split($1,a,","); sub(/.* /,"",a[length(a)]); printf "%.0f", 100 - a[length(a)]}')
+      MEM=$(free -m | awk 'NR==2{printf "%.0f", ($3/$2)*100}')
+      DISK=$(df -P / | awk 'NR==2{gsub(/%/,"",$5);print $5}')
+      UP=$(uptime -p)
+      PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})')
+      echo "$CPU|$MEM|$DISK|$UP|$PM2_OK"
+    `);
+    const [cpu = "0", mem = "0", disk = "0", up = "n/a", pm2Ok = "n/a"] = raw.trim().split("|");
+    const bar = (pct) => {
+      const n = Math.max(0, Math.min(10, Math.round(Number(pct) / 10)));
+      return "█".repeat(n) + "░".repeat(10 - n) + ` ${pct}%`;
+    };
+    const chartCfg = {
+      type: "bar",
+      data: {
+        labels: ["CPU %", "RAM %", "Disk %"],
+        datasets: [{ label: os.hostname(), data: [Number(cpu), Number(mem), Number(disk)], backgroundColor: ["#22c55e", "#3b82f6", "#f59e0b"] }],
+      },
+      options: { scales: { yAxes: [{ ticks: { beginAtZero: true, max: 100 } }] }, legend: { display: false } },
+    };
+    const embed = new EmbedBuilder()
+      .setTitle(`📊 Server Status — ${os.hostname()}`)
+      .setColor(Number(cpu) > 85 || Number(disk) > 85 ? 0xef4444 : 0x22c55e)
+      .addFields(
+        { name: "CPU", value: `\`${bar(cpu)}\``, inline: true },
+        { name: "RAM", value: `\`${bar(mem)}\``, inline: true },
+        { name: "Disk", value: `\`${bar(disk)}\``, inline: true },
+        { name: "PM2 Online", value: pm2Ok, inline: true },
+        { name: "Uptime", value: up, inline: true }
+      )
+      .setImage("https://quickchart.io/chart?w=500&h=220&bkg=white&c=" + encodeURIComponent(JSON.stringify(chartCfg)))
+      .setTimestamp();
+    return message.channel.send({ embeds: [embed] }).catch((e) => console.error("Send error:", e.message));
   }
 
   if (text === "!logs") {
