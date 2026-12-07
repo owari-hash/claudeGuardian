@@ -14,7 +14,7 @@ const ALLOW_ALL_IN_CONTROL_CHANNEL = ALLOWED_USER_IDS.includes("*");
 const CONTROL_CHANNEL_ID = (process.env.DISCORD_CONTROL_CHANNEL_ID || "").trim();
 const COMMAND_MODEL = (process.env.CLAUDE_COMMAND_MODEL || "haiku").trim();
 const HEAVY_MODEL = (process.env.CLAUDE_HEAVY_MODEL || "sonnet").trim();
-const MAX_TURNS = String(process.env.CLAUDE_COMMAND_MAX_TURNS || "12").trim();
+const MAX_TURNS = String(process.env.CLAUDE_COMMAND_MAX_TURNS || "40").trim();
 const LOG_FILE = "/var/log/claude-guardian.log";
 const HEAVY_TASK_RE = /\b(nginx|ssl|certbot|code|debug|fix|create|build|deploy|mongo|database|redis|sonnet)\b/i;
 
