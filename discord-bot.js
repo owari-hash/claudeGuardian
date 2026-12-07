@@ -58,6 +58,7 @@ Rules:
 - For root services (pm2, nginx, certbot, systemctl, ufw, reboot), use sudo (e.g. sudo pm2 list).
 - Before editing /etc/nginx/*, back up to /var/backups/nginx/ and run sudo nginx -t (rollback if failed).
 - Never drop DBs without explicit confirmation.
+- Output ONLY a clean, short final result summary (what succeeded, what failed, and key status/ports). Do NOT paste long raw logs unless needed to show an error.
 
 User message:
 ${userInstruction}`;
@@ -78,9 +79,10 @@ ${userInstruction}`;
       ? [
           "-u",
           "claude-guard",
+          "-w",
+          "ANTHROPIC_API_KEY",
           "--",
           "env",
-          `ANTHROPIC_API_KEY=${(process.env.ANTHROPIC_API_KEY || "").trim()}`,
           "HOME=/home/claude-guard",
           "claude",
           ...claudeArgs,
@@ -88,7 +90,7 @@ ${userInstruction}`;
       : claudeArgs;
 
     const child = spawn(cmd, args, {
-      env: process.env,
+      env: { ...process.env, ANTHROPIC_API_KEY: (process.env.ANTHROPIC_API_KEY || "").trim() },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
@@ -101,8 +103,8 @@ ${userInstruction}`;
       } catch {
         try { child.kill("SIGKILL"); } catch {}
       }
-      output += "\n[Timed out after 5 minutes]";
-    }, 5 * 60 * 1000);
+      output += "\n[Timed out after 10 minutes]";
+    }, 10 * 60 * 1000);
 
     child.stdout.on("data", (d) => (output += d.toString()));
     child.stderr.on("data", (d) => (output += d.toString()));
