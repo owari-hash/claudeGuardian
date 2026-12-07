@@ -52,10 +52,11 @@ function runClaudeCommand(userInstruction) {
 Read and strictly follow ${POLICY_FILE}.
 Host: ${os.hostname()}
 
-Admin instruction from verified Discord user:
+Message from verified Discord admin:
 ${userInstruction}
 
-Execute the task safely, verify the result, and return a clear summary.`;
+Reply in the same language as the message (Mongolian if Mongolian, English if English).
+If it's a casual chat/greeting, reply naturally and briefly. If it's a server task, execute it safely, verify the result, and give a concise summary.`;
 
     const claudeArgs = [
       "-p",
