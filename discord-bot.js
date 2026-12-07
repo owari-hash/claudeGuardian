@@ -14,9 +14,9 @@ const ALLOW_ALL_IN_CONTROL_CHANNEL = ALLOWED_USER_IDS.includes("*");
 const CONTROL_CHANNEL_ID = (process.env.DISCORD_CONTROL_CHANNEL_ID || "").trim();
 const COMMAND_MODEL = (process.env.CLAUDE_COMMAND_MODEL || "haiku").trim();
 const HEAVY_MODEL = (process.env.CLAUDE_HEAVY_MODEL || "sonnet").trim();
-const MAX_TURNS = String(process.env.CLAUDE_COMMAND_MAX_TURNS || "40").trim();
+const MAX_TURNS = String(process.env.CLAUDE_COMMAND_MAX_TURNS || "25").trim();
 const LOG_FILE = "/var/log/claude-guardian.log";
-const HEAVY_TASK_RE = /\b(nginx|ssl|certbot|code|debug|fix|create|build|deploy|mongo|database|redis|sonnet)\b/i;
+const HEAVY_TASK_RE = /\b(use sonnet|#sonnet)\b/i;
 
 if (!BOT_TOKEN || ALLOWED_USER_IDS.length === 0) {
   console.error("Missing DISCORD_BOT_TOKEN or ALLOWED_DISCORD_USER_ID in /etc/claude-guardian/env");
@@ -24,6 +24,7 @@ if (!BOT_TOKEN || ALLOWED_USER_IDS.length === 0) {
 }
 
 let isBusy = false;
+let activeChild = null;
 
 function appendLog(text) {
   const line = `[${new Date().toISOString()}] ${text}\n`;
@@ -89,11 +90,17 @@ ${userInstruction}`;
     const child = spawn(cmd, args, {
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
+      detached: true,
     });
+    activeChild = child;
 
     let output = "";
     const timer = setTimeout(() => {
-      child.kill("SIGTERM");
+      try {
+        process.kill(-child.pid, "SIGKILL");
+      } catch {
+        try { child.kill("SIGKILL"); } catch {}
+      }
       output += "\n[Timed out after 5 minutes]";
     }, 5 * 60 * 1000);
 
@@ -101,6 +108,7 @@ ${userInstruction}`;
     child.stderr.on("data", (d) => (output += d.toString()));
     child.on("close", (code) => {
       clearTimeout(timer);
+      activeChild = null;
       resolve(output.trim() || `Process exited with code ${code}`);
     });
   });
@@ -231,23 +239,47 @@ client.on("messageCreate", async (message) => {
     );
   }
 
+  if (text === "!cancel" || text === "!stop") {
+    if (!isBusy || !activeChild) {
+      return safeReply("No command is currently running.");
+    }
+    try {
+      process.kill(-activeChild.pid, "SIGKILL");
+    } catch {
+      try { activeChild.kill("SIGKILL"); } catch {}
+    }
+    isBusy = false;
+    activeChild = null;
+    return safeReply("🛑 Cancelled the running command.");
+  }
+
   if (isBusy) {
-    return safeReply("⏳ Another command is currently running. Please wait for it to finish.");
+    return safeReply("⏳ Another command is currently running. Type `!cancel` to stop it.");
   }
 
   isBusy = true;
   appendLog(`DISCORD COMMAND (${message.author.id}): ${text}`);
   const statusMsg = await safeReply("🤖 Running on server...");
+  const startedAt = Date.now();
+  const heartbeat = setInterval(() => {
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    if (statusMsg) {
+      statusMsg.edit(`🤖 Running on server... (${secs}s) — type \`!cancel\` to stop`).catch(() => {});
+    }
+  }, 30000);
 
   try {
     const result = await runClaudeCommand(text);
+    clearInterval(heartbeat);
     appendLog(`DISCORD RESULT:\n${result}`);
     if (statusMsg) await statusMsg.edit("✅ Done:").catch(() => {});
     await sendChunked(message.channel, result);
   } catch (err) {
+    clearInterval(heartbeat);
     appendLog(`DISCORD ERROR: ${err.message}`);
     if (statusMsg) await statusMsg.edit(`❌ Error: ${err.message}`).catch(() => {});
   } finally {
+    clearInterval(heartbeat);
     isBusy = false;
   }
 });
