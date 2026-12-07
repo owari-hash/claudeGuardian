@@ -134,6 +134,49 @@ if [[ -f /var/log/auth.log ]]; then
   fi
 fi
 
+# 6. Failed Next.js build & build-log watch
+BUILD_SEARCH_ROOTS="${WATCH_BUILD_DIRS:-/root,/var/www,/opt}"
+FAILED_BUILDS=$(node -e '
+  const fs = require("fs");
+  const path = require("path");
+  const roots = (process.argv[1] || "").split(",").map(s => s.trim()).filter(Boolean);
+  const bad = [];
+  const checkDir = (dir) => {
+    try {
+      if (fs.existsSync(path.join(dir, "package.json")) && fs.existsSync(path.join(dir, ".next"))) {
+        if (!fs.existsSync(path.join(dir, ".next", "BUILD_ID"))) {
+          bad.push(dir);
+        }
+      }
+    } catch {}
+  };
+  for (const r of roots) {
+    if (!fs.existsSync(r)) continue;
+    checkDir(r);
+    try {
+      for (const entry of fs.readdirSync(r, { withFileTypes: true })) {
+        if (entry.isDirectory() && !entry.name.startsWith(".")) {
+          checkDir(path.join(r, entry.name));
+        }
+      }
+    } catch {}
+  }
+  if (bad.length) console.log(bad.join(", "));
+' "$BUILD_SEARCH_ROOTS" 2>/dev/null || true)
+if [[ -n "$FAILED_BUILDS" ]]; then
+  ISSUES+=("BUILD_FAILED: missing .next/BUILD_ID in ($FAILED_BUILDS)")
+  SNAPSHOT+=$'\n=== FAILED NEXT.JS BUILDS ===\n'"$FAILED_BUILDS"
+fi
+
+BUILD_LOG="${BUILD_LOG_FILE:-/var/log/builds.log}"
+if [[ -f "$BUILD_LOG" ]]; then
+  BUILD_ERRS=$(tail -n 100 "$BUILD_LOG" 2>/dev/null | grep -E "npm ERR!|Build error|Failed to compile|ELIFECYCLE|SyntaxError|TypeError" | tail -n 20 || true)
+  if [[ -n "$BUILD_ERRS" ]]; then
+    ISSUES+=("BUILD_LOG_ERROR: errors found in $BUILD_LOG")
+    SNAPSHOT+=$'\n=== BUILD LOG ERRORS ===\n'"$BUILD_ERRS"
+  fi
+fi
+
 # Exit silently with $0 AI cost if server is healthy
 if [[ ${#ISSUES[@]} -eq 0 ]]; then
   exit 0
