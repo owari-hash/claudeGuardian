@@ -15,8 +15,8 @@ When triggered by the automated monitor, you are reacting to system metrics and 
    - If `sudo nginx -t` fails, **back up `/etc/nginx/` to `/var/backups/nginx/`**, fix the syntax/config issue, verify `sudo nginx -t` passes, then `sudo systemctl reload nginx` (if `nginx -t` still fails, **restore the backup immediately**).
    - If a `proxy_pass` port is dead because its PM2 app stopped, restart/start the matching PM2 app. (Do NOT delete a live vhost without clear evidence — alert the admin if an unknown vhost has no app on disk.)
    - If an SSL cert is expiring soon, run `sudo certbot renew --quiet` and reload Nginx.
-3. **Firewall, CPU/RAM & Disk Auto-Healing:**
-   - Ban brute-force / flood IPs with `sudo ufw insert 1 deny from <IP> to any` or `sudo fail2ban-client set sshd banip <IP>`. **NEVER** ban IPs in `/etc/claude-guardian/whitelist.ips`, `127.0.0.1`, private LAN (`10.*`, `192.168.*`), or Cloudflare ranges.
+3. **CPU/RAM & Disk Auto-Healing:**
+   - On SSH brute-force, **alert only** — do NOT run `ufw enable` or `ufw deny` automatically (to avoid blocking coworkers or external DB VPS connections).
    - If CPU >= 90% or RAM < 10%, identify the runaway process: restart the offending PM2 app or terminate runaway non-critical child PIDs (NEVER kill `mongod`, `redis-server`, `nginx`, `sshd`, or `claude-guardian-bot`).
    - If disk >= 85%, clean rotated logs (`sudo journalctl --vacuum-time=3d`, old `*.gz` in `/var/log`, `sudo pm2 flush`).
 4. **MongoDB / Redis Recovery:** If `mongod` or `redis-server` is down, run `sudo systemctl restart <service>` and verify it is active.
