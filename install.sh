@@ -18,15 +18,20 @@ if ! command -v node >/dev/null 2>&1; then
 fi
 echo "Node version: $(node -v)"
 
-echo "=== 2. Installing Claude Code CLI ==="
+echo "=== 2. Installing Claude Code CLI & PM2 ==="
 npm install -g @anthropic-ai/claude-code
+if ! command -v pm2 >/dev/null 2>&1; then
+  npm install -g pm2
+fi
 echo "Claude version: $(claude --version || true)"
+echo "PM2 version: $(pm2 -v || true)"
 
 echo "=== 3. Copying files to $INSTALL_DIR ==="
 mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" /var/backups/nginx
 cp "$SCRIPT_DIR/package.json" "$INSTALL_DIR/"
 cp "$SCRIPT_DIR/discord-bot.js" "$INSTALL_DIR/"
 cp "$SCRIPT_DIR/guardian-monitor.sh" "$INSTALL_DIR/"
+cp "$SCRIPT_DIR/ecosystem.config.js" "$INSTALL_DIR/"
 chmod +x "$INSTALL_DIR/guardian-monitor.sh"
 
 # Fix potential CRLF line endings if copied from Windows
@@ -50,21 +55,13 @@ fi
 touch /var/log/claude-guardian.log
 chmod 640 /var/log/claude-guardian.log
 
-echo "=== 6. Installing systemd services ==="
-cp "$SCRIPT_DIR/systemd/claude-guardian-bot.service" /etc/systemd/system/
-cp "$SCRIPT_DIR/systemd/claude-guardian-monitor.service" /etc/systemd/system/
-cp "$SCRIPT_DIR/systemd/claude-guardian-monitor.timer" /etc/systemd/system/
-
-systemctl daemon-reload
-systemctl enable claude-guardian-monitor.timer
-systemctl enable claude-guardian-bot.service
-
+echo "=== 6. PM2 ready ==="
 echo ""
 echo "============================================"
 echo " Installation complete!"
 echo " Next steps:"
 echo " 1) Edit secrets:   sudo nano /etc/claude-guardian/env"
 echo " 2) Add safe IPs:   sudo nano /etc/claude-guardian/whitelist.ips"
-echo " 3) Start services: sudo systemctl start claude-guardian-bot claude-guardian-monitor.timer"
-echo " 4) Check status:   sudo systemctl status claude-guardian-bot"
+echo " 3) Start with PM2: pm2 start /opt/claude-guardian/ecosystem.config.js && pm2 save"
+echo " 4) Check status:   pm2 status && pm2 logs claude-guardian-bot"
 echo "============================================"

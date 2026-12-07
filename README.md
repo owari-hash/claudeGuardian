@@ -48,10 +48,12 @@ sudo bash install.sh
    ```bash
    sudo nano /etc/claude-guardian/whitelist.ips
    ```
-3. Start the Discord bot & 5-minute monitor timer:
+3. Start the Discord bot & 5-minute monitor with PM2:
    ```bash
-   sudo systemctl start claude-guardian-bot claude-guardian-monitor.timer
-   sudo systemctl status claude-guardian-bot
+   pm2 start /opt/claude-guardian/ecosystem.config.js
+   pm2 save
+   pm2 status
+   pm2 logs claude-guardian-bot
    ```
 
 4. Test in Discord `#server-control`:
