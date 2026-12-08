@@ -1,6 +1,14 @@
 require("dotenv").config({ path: "/etc/claude-guardian/env", override: true });
 
-const { Client, GatewayIntentBits, Partials, EmbedBuilder } = require("discord.js");
+const {
+  Client,
+  GatewayIntentBits,
+  Partials,
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+} = require("discord.js");
 const { exec, spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
@@ -25,6 +33,232 @@ if (!BOT_TOKEN || ALLOWED_USER_IDS.length === 0) {
 
 let isBusy = false;
 let activeChild = null;
+
+const makeBar = (pct) => {
+  const v = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const n = Math.round(v / 10);
+  return "█".repeat(n) + "░".repeat(10 - n) + ` ${String(v).padStart(2, " ")}%`;
+};
+
+const darkChartUrl = (chartCfg, w = 620, h = 260) =>
+  `https://quickchart.io/chart?w=${w}&h=${h}&bkg=${encodeURIComponent("#2b2d31")}&c=` +
+  encodeURIComponent(JSON.stringify(chartCfg));
+
+async function buildStatusPayload() {
+  const raw = await runShell(`
+    CPU=$(node -e 'const fs=require("fs");const r=()=>{const a=fs.readFileSync("/proc/stat","utf8").split("\\n")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)' 2>/dev/null || echo 0)
+    CORES=$(nproc 2>/dev/null || echo 1)
+    MEM_INFO=$(free -m | awk 'NR==2{printf "%.0f|%.1f/%.1f GB", ($3/$2)*100, $3/1024, $2/1024}' 2>/dev/null || echo "0|n/a")
+    DISK_INFO=$(df -BG -P / | awk 'NR==2{gsub(/G/,"",$2);gsub(/G/,"",$3);gsub(/G/,"",$4);gsub(/%/,"",$5);printf "%s|%s/%s GB (%s GB free)", $5, $3, $2, $4}' 2>/dev/null || echo "0|n/a")
+    UP=$(uptime -p 2>/dev/null || uptime | awk -F',' '{print $1}')
+    PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})' 2>/dev/null || echo "n/a")
+    printf "%s|%s|%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM_INFO:-0|n/a}" "\${DISK_INFO:-0|n/a}" "\${UP:-n/a}" "\${PM2_OK:-n/a}"
+  `);
+  const parts = raw.trim().split("|");
+  const cpu = Number(parts[0]) || 0;
+  const cores = parts[1] || "1";
+  const mem = Number(parts[2]) || 0;
+  const memDetail = parts[3] || "n/a";
+  const disk = Number(parts[4]) || 0;
+  const diskDetail = parts[5] || "n/a";
+  const up = (parts[6] || "n/a").slice(0, 100);
+  const pm2Ok = (parts[7] || "n/a").slice(0, 50);
+
+  const chartCfg = {
+    type: "bar",
+    data: {
+      labels: [`CPU (${cores}c)`, `RAM (${memDetail})`, `Disk (${disk}%)`],
+      datasets: [
+        {
+          label: os.hostname(),
+          data: [cpu, mem, disk],
+          backgroundColor: ["#22c55e", "#38bdf8", "#f59e0b"],
+        },
+      ],
+    },
+    options: {
+      legend: { display: false },
+      scales: {
+        xAxes: [{ ticks: { fontColor: "#e5e7eb" }, gridLines: { color: "rgba(255,255,255,0.06)" } }],
+        yAxes: [{ ticks: { beginAtZero: true, max: 100, fontColor: "#9ca3af" }, gridLines: { color: "rgba(255,255,255,0.08)" } }],
+      },
+    },
+  };
+
+  const embed = new EmbedBuilder()
+    .setTitle(`📊 Server Status — ${os.hostname()}`)
+    .setDescription(`**PM2:** \`${pm2Ok} online\`  •  **Uptime:** \`${up}\``)
+    .setColor(cpu > 85 || disk > 85 ? 0xef4444 : 0x22c55e)
+    .addFields(
+      { name: `⚡ CPU (${cores} cores)`, value: `\`${makeBar(cpu)}\``, inline: true },
+      { name: `🧠 RAM`, value: `\`${makeBar(mem)}\`\n${memDetail}`, inline: true },
+      { name: `💾 Storage (/)`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true }
+    )
+    .setImage(darkChartUrl(chartCfg, 540, 220))
+    .setFooter({ text: "Server Guardian • Live Host Metrics" })
+    .setTimestamp();
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("refresh_status").setLabel("Refresh").setEmoji("🔄").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("refresh_db").setLabel("DB & ParkEase").setEmoji("🗄️").setStyle(ButtonStyle.Primary)
+  );
+  return { embeds: [embed], components: [row] };
+}
+
+async function buildDbPayload() {
+  const healthUrl = (process.env.PARKEASE_HEALTH_URL || "http://127.0.0.1:8091/health").trim();
+  const dbUrl = (process.env.PARKEASE_DB_URL || "http://127.0.0.1:8091/baazTuluv").trim();
+  const mongoNodes = (
+    process.env.MONGO_NODES ||
+    "103.236.194.89:27017,103.143.40.181:27017,202.170.69.130:27017"
+  )
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const dbSshNodes = (process.env.DB_SSH_NODES || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const net = require("net");
+  const checkTcp = (hostPort) =>
+    new Promise((resolve) => {
+      const [host, portStr] = hostPort.split(":");
+      const port = Number(portStr) || 27017;
+      const start = Date.now();
+      const sock = new net.Socket();
+      sock.setTimeout(2500);
+      sock.on("connect", () => {
+        const ms = Date.now() - start;
+        sock.destroy();
+        resolve({ host, ok: true, ping: `${ms}ms` });
+      });
+      sock.on("timeout", () => {
+        sock.destroy();
+        resolve({ host, ok: false, ping: "timeout" });
+      });
+      sock.on("error", (err) => {
+        sock.destroy();
+        resolve({ host, ok: false, ping: err.code || "err" });
+      });
+      sock.connect(port, host);
+    });
+
+  const checkSshNode = (target) => {
+    const ip = target.includes("@") ? target.split("@")[1] : target;
+    return runShell(
+      `ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=3 "${target}" '
+        CPU=$(awk "/^cpu /{u=\\$2+\\$4;t=\\$2+\\$4+\\$5;printf \\"%.0f\\",u*100/t;exit}" /proc/stat)
+        CORES=$(nproc 2>/dev/null || echo 1)
+        MEM=$(free -m | awk "NR==2{printf \\"%.0f|%.1f/%.1fG\\",(\\$3/\\$2)*100,\\$3/1024,\\$2/1024}")
+        DISK=$(df -BG -P / | awk "NR==2{gsub(/G/,\\"\\",\\$2);gsub(/G/,\\"\\",\\$3);gsub(/G/,\\"\\",\\$4);gsub(/%/,\\"\\",\\$5);printf \\"%s|%s/%sG (%sG free)\\",\\$5,\\$3,\\$2,\\$4}")
+        printf "%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM:-0|n/a}" "\${DISK:-0|n/a}"
+      ' 2>/dev/null || echo "ERR"`
+    ).then((res) => {
+      const t = res.trim();
+      if (!t || t === "ERR") return { ip, ok: false };
+      const p = t.split("|");
+      return {
+        ip,
+        ok: true,
+        cpu: Number(p[0]) || 0,
+        cores: p[1] || "1",
+        memPct: Number(p[2]) || 0,
+        memTxt: p[3] || "n/a",
+        diskPct: Number(p[4]) || 0,
+        diskTxt: p[5] || "n/a",
+      };
+    });
+  };
+
+  const [out, tcpList, sshList] = await Promise.all([
+    runShell(`
+      H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null || echo "000")
+      D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${dbUrl}" 2>/dev/null || echo "000")
+      echo "$H|$D"
+    `),
+    Promise.all(mongoNodes.map(checkTcp)),
+    Promise.all(dbSshNodes.map(checkSshNode)),
+  ]);
+
+  const [hCode = "000", dCode = "000"] = out.trim().split("|");
+  const onlineTcp = tcpList.filter((n) => n.ok).length;
+  let stateLabel = "🟢 ALL SYSTEMS OPERATIONAL";
+  let color = 0x22c55e;
+  if (hCode !== "200") {
+    stateLabel = "🔴 BACKEND DOWN — cannot query DB";
+    color = 0x990000;
+  } else if (dCode !== "200") {
+    stateLabel = "🗄️ DATABASE DOWN — backend is UP";
+    color = 0xef4444;
+  } else if (onlineTcp < tcpList.length) {
+    stateLabel = `🟡 DEGRADED — ${onlineTcp}/${tcpList.length} DB nodes reachable`;
+    color = 0xf59e0b;
+  }
+
+  const backTxt = hCode === "200" ? "✅ `200 OK`" : `❌ \`HTTP ${hCode}\``;
+  const dbTxt = hCode !== "200" ? "⚠️ `Unknown`" : dCode === "200" ? "✅ `200 OK`" : `❌ \`HTTP ${dCode}\``;
+
+  const sshMap = Object.fromEntries(sshList.map((s) => [s.ip, s]));
+  const nodeFields = tcpList.map((n, idx) => {
+    const s = sshMap[n.host];
+    const lines = [`**Ping:** ${n.ok ? `✅ \`${n.ping}\`` : `❌ \`${n.ping}\``}`];
+    if (s && s.ok) {
+      lines.push(
+        `**CPU (${s.cores}c):**\n\`${makeBar(s.cpu)}\``,
+        `**RAM (${s.memTxt}):**\n\`${makeBar(s.memPct)}\``,
+        `**Disk (${s.diskTxt}):**\n\`${makeBar(s.diskPct)}\``
+      );
+    } else if (dbSshNodes.length) {
+      lines.push("*SSH metrics unavailable*");
+    }
+    return {
+      name: `🖥️ Node ${idx + 1} • ${n.host}`,
+      value: lines.join("\n"),
+      inline: true,
+    };
+  });
+
+  const embed = new EmbedBuilder()
+    .setTitle(`🅿️ ParkEase & MongoDB Cluster — ${os.hostname()}`)
+    .setDescription(
+      `**${stateLabel}**\n` +
+        `**Backend (\`/health\`):** ${backTxt}  •  **DB (\`/baazTuluv\`):** ${dbTxt}  •  **Nodes:** \`${onlineTcp}/${tcpList.length}\``
+    )
+    .setColor(color)
+    .addFields(...nodeFields)
+    .setFooter({ text: "Server Guardian • ParkEase + MongoDB ReplicaSet" })
+    .setTimestamp();
+
+  const okSsh = tcpList.map((n) => sshMap[n.host]).filter((s) => s && s.ok);
+  if (okSsh.length > 0) {
+    const chartCfg = {
+      type: "bar",
+      data: {
+        labels: okSsh.map((s) => s.ip),
+        datasets: [
+          { label: "CPU %", data: okSsh.map((s) => s.cpu), backgroundColor: "#22c55e" },
+          { label: "RAM %", data: okSsh.map((s) => s.memPct), backgroundColor: "#38bdf8" },
+          { label: "Disk %", data: okSsh.map((s) => s.diskPct), backgroundColor: "#f59e0b" },
+        ],
+      },
+      options: {
+        legend: { labels: { fontColor: "#e5e7eb" } },
+        scales: {
+          xAxes: [{ ticks: { fontColor: "#e5e7eb" }, gridLines: { color: "rgba(255,255,255,0.06)" } }],
+          yAxes: [{ ticks: { beginAtZero: true, max: 100, fontColor: "#9ca3af" }, gridLines: { color: "rgba(255,255,255,0.08)" } }],
+        },
+      },
+    };
+    embed.setImage(darkChartUrl(chartCfg, 640, 260));
+  }
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("refresh_db").setLabel("Refresh").setEmoji("🔄").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("refresh_status").setLabel("Host Status").setEmoji("📊").setStyle(ButtonStyle.Primary)
+  );
+  return { embeds: [embed], components: [row] };
+}
 
 function appendLog(text) {
   const line = `[${new Date().toISOString()}] ${text}\n`;
@@ -142,6 +376,26 @@ client.once("clientReady", () => {
   }
 });
 
+client.on("interactionCreate", async (interaction) => {
+  if (!interaction.isButton()) return;
+  const isAllowed =
+    ALLOWED_USER_IDS.includes(interaction.user.id) ||
+    (ALLOW_ALL_IN_CONTROL_CHANNEL && Boolean(interaction.guild && CONTROL_CHANNEL_ID));
+  if (!isAllowed) {
+    return interaction.reply({ content: "⛔ Not authorized.", ephemeral: true }).catch(() => {});
+  }
+  if (interaction.customId === "refresh_db") {
+    await interaction.deferUpdate().catch(() => {});
+    const payload = await buildDbPayload();
+    return interaction.editReply(payload).catch(() => {});
+  }
+  if (interaction.customId === "refresh_status") {
+    await interaction.deferUpdate().catch(() => {});
+    const payload = await buildStatusPayload();
+    return interaction.editReply(payload).catch(() => {});
+  }
+});
+
 client.on("messageCreate", async (message) => {
   if (message.author.bot) return;
 
@@ -190,95 +444,13 @@ client.on("messageCreate", async (message) => {
   }
 
   if (text === "!db" || text === "!parkease") {
-    const healthUrl = (process.env.PARKEASE_HEALTH_URL || "http://127.0.0.1:8091/health").trim();
-    const dbUrl = (process.env.PARKEASE_DB_URL || "http://127.0.0.1:8091/baazTuluv").trim();
-    const mongoNodes = (
-      process.env.MONGO_NODES ||
-      "103.236.194.89:27017,103.143.40.181:27017,202.170.69.130:27017"
-    )
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    const dbSshNodes = (process.env.DB_SSH_NODES || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean);
-
-    const net = require("net");
-    const checkTcp = (hostPort) =>
-      new Promise((resolve) => {
-        const [host, portStr] = hostPort.split(":");
-        const port = Number(portStr) || 27017;
-        const start = Date.now();
-        const sock = new net.Socket();
-        sock.setTimeout(2500);
-        sock.on("connect", () => {
-          const ms = Date.now() - start;
-          sock.destroy();
-          resolve(`✅ ${hostPort} (${ms}ms)`);
-        });
-        sock.on("timeout", () => {
-          sock.destroy();
-          resolve(`❌ ${hostPort} (timeout)`);
-        });
-        sock.on("error", (err) => {
-          sock.destroy();
-          resolve(`❌ ${hostPort} (${err.code || "err"})`);
-        });
-        sock.connect(port, host);
-      });
-
-    const checkSshNode = (target) =>
-      runShell(
-        `ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=3 "${target}" '
-          CPU=$(awk "/^cpu /{u=\\$2+\\$4;t=\\$2+\\$4+\\$5;printf \\"%.0f\\",u*100/t;exit}" /proc/stat)
-          MEM=$(free -m | awk "NR==2{printf \\"%.0f%% (%.1f/%.1fG)\\",(\\$3/\\$2)*100,\\$3/1024,\\$2/1024}")
-          DISK=$(df -BG -P / | awk "NR==2{gsub(/G/,\\"\\",\\$2);gsub(/G/,\\"\\",\\$3);gsub(/G/,\\"\\",\\$4);printf \\"%s (%s/%sG, %sG free)\\",\\$5,\\$3,\\$2,\\$4}")
-          echo "CPU:\${CPU}% | RAM:\${MEM} | Disk:\${DISK}"
-        ' 2>/dev/null || echo "SSH unreachable"`
-      ).then((res) => `🖥️ **${target}:** ${res.trim() || "n/a"}`);
-
-    const [out, nodeStatuses, sshStatuses] = await Promise.all([
-      runShell(`
-        H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null || echo "000")
-        D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${dbUrl}" 2>/dev/null || echo "000")
-        echo "$H|$D"
-      `),
-      Promise.all(mongoNodes.map(checkTcp)),
-      Promise.all(dbSshNodes.map(checkSshNode)),
-    ]);
-
-    const [hCode = "000", dCode = "000"] = out.trim().split("|");
-    const anyNodeDown = nodeStatuses.some((s) => s.startsWith("❌"));
-    let stateLabel = "🟢 ALL HEALTHY";
-    let color = 0x22c55e;
-    if (hCode !== "200") {
-      stateLabel = "🔴 BACKEND DOWN (cannot query DB)";
-      color = 0x990000;
-    } else if (dCode !== "200") {
-      stateLabel = "🗄️ DATABASE DOWN (backend is UP)";
-      color = 0xef4444;
-    } else if (anyNodeDown) {
-      stateLabel = "🟡 DEGRADED (1+ DB node unreachable)";
-      color = 0xf59e0b;
+    try {
+      const payload = await buildDbPayload();
+      return await message.channel.send(payload);
+    } catch (e) {
+      console.error("!db error:", e);
+      return safeReply(`❌ DB check error: ${e.message}`);
     }
-
-    const fields = [
-      { name: "Overall", value: stateLabel, inline: false },
-      { name: "Backend (/health)", value: hCode === "200" ? "✅ 200 OK" : `❌ HTTP ${hCode}`, inline: true },
-      { name: "Database (/baazTuluv)", value: hCode !== "200" ? "⚠️ Unknown (Backend down)" : dCode === "200" ? "✅ 200 OK" : `❌ HTTP ${dCode} (DB Down)`, inline: true },
-      { name: "MongoDB Nodes (27017)", value: nodeStatuses.join("\n") || "n/a", inline: false },
-    ];
-    if (sshStatuses.length) {
-      fields.push({ name: "DB Servers (CPU / RAM / Storage)", value: sshStatuses.join("\n").slice(0, 1000), inline: false });
-    }
-
-    const embed = new EmbedBuilder()
-      .setTitle(`🅿️ ParkEase & DB Servers — ${os.hostname()}`)
-      .setColor(color)
-      .addFields(...fields)
-      .setTimestamp();
-    return message.channel.send({ embeds: [embed] }).catch((e) => console.error("Send error:", e.message));
   }
 
   if (text === "!pm2") {
@@ -290,49 +462,8 @@ client.on("messageCreate", async (message) => {
 
   if (text === "!status") {
     try {
-      const raw = await runShell(`
-        CPU=$(node -e 'const fs=require("fs");const r=()=>{const a=fs.readFileSync("/proc/stat","utf8").split("\\n")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)' 2>/dev/null || echo 0)
-        CORES=$(nproc 2>/dev/null || echo 1)
-        MEM_INFO=$(free -m | awk 'NR==2{printf "%.0f|%.1f/%.1f GB", ($3/$2)*100, $3/1024, $2/1024}' 2>/dev/null || echo "0|n/a")
-        DISK_INFO=$(df -BG -P / | awk 'NR==2{gsub(/G/,"",$2);gsub(/G/,"",$3);gsub(/G/,"",$4);gsub(/%/,"",$5);printf "%s|%s/%s GB (%s GB free)", $5, $3, $2, $4}' 2>/dev/null || echo "0|n/a")
-        UP=$(uptime -p 2>/dev/null || uptime | awk -F',' '{print $1}')
-        PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})' 2>/dev/null || echo "n/a")
-        printf "%s|%s|%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM_INFO:-0|n/a}" "\${DISK_INFO:-0|n/a}" "\${UP:-n/a}" "\${PM2_OK:-n/a}"
-      `);
-      const parts = raw.trim().split("|");
-      const cpu = Number(parts[0]) || 0;
-      const cores = parts[1] || "1";
-      const mem = Number(parts[2]) || 0;
-      const memDetail = parts[3] || "n/a";
-      const disk = Number(parts[4]) || 0;
-      const diskDetail = parts[5] || "n/a";
-      const up = (parts[6] || "n/a").slice(0, 100);
-      const pm2Ok = (parts[7] || "n/a").slice(0, 50);
-      const bar = (pct) => {
-        const n = Math.max(0, Math.min(10, Math.round(pct / 10)));
-        return "█".repeat(n) + "░".repeat(10 - n) + ` ${pct}%`;
-      };
-      const chartCfg = {
-        type: "bar",
-        data: {
-          labels: [`CPU % (${cores} cores)`, `RAM % (${memDetail})`, `Disk %`],
-          datasets: [{ label: os.hostname(), data: [cpu, mem, disk], backgroundColor: ["#22c55e", "#3b82f6", "#f59e0b"] }],
-        },
-        options: { scales: { yAxes: [{ ticks: { beginAtZero: true, max: 100 } }] }, legend: { display: false } },
-      };
-      const embed = new EmbedBuilder()
-        .setTitle(`📊 Server Status — ${os.hostname()}`)
-        .setColor(cpu > 85 || disk > 85 ? 0xef4444 : 0x22c55e)
-        .addFields(
-          { name: `CPU (${cores} cores)`, value: `\`${bar(cpu)}\``, inline: true },
-          { name: "RAM", value: `\`${bar(mem)}\`\n${memDetail}`, inline: true },
-          { name: "Storage (/)", value: `\`${bar(disk)}\`\n${diskDetail}`, inline: true },
-          { name: "PM2 Online", value: String(pm2Ok || "n/a"), inline: true },
-          { name: "Uptime", value: String(up || "n/a"), inline: true }
-        )
-        .setImage("https://quickchart.io/chart?w=500&h=220&bkg=white&c=" + encodeURIComponent(JSON.stringify(chartCfg)))
-        .setTimestamp();
-      return await message.channel.send({ embeds: [embed] });
+      const payload = await buildStatusPayload();
+      return await message.channel.send(payload);
     } catch (e) {
       console.error("!status error:", e);
       return safeReply(`❌ Status error: ${e.message}`);
