@@ -173,9 +173,9 @@ async function buildDbPayload() {
 
   const [out, tcpList, sshList] = await Promise.all([
     runShell(`
-      H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null || echo "000")
-      D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${dbUrl}" 2>/dev/null || echo "000")
-      echo "$H|$D"
+      H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null; true)
+      D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${dbUrl}" 2>/dev/null; true)
+      echo "\${H:-000}|\${D:-000}"
     `),
     Promise.all(mongoNodes.map(checkTcp)),
     Promise.all(dbSshNodes.map(checkSshNode)),
@@ -444,7 +444,7 @@ client.on("messageCreate", async (message) => {
     ).catch((e) => console.error("Send error:", e.message));
   }
 
-  if (text === "!db" || text === "!parkease") {
+  if (text === "!db" || text === "!parkease" || text === "!health") {
     try {
       const payload = await buildDbPayload();
       return await message.channel.send(payload);

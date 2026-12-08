@@ -102,7 +102,8 @@ PARKEASE_DB_URL="${PARKEASE_DB_URL:-http://127.0.0.1:8091/baazTuluv}"
 CRITICAL_KIND=""
 CRITICAL_STATE_FILE="/tmp/claude-guardian-parkease-critical"
 
-HEALTH_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "$PARKEASE_HEALTH_URL" 2>/dev/null || echo "000")
+HEALTH_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "$PARKEASE_HEALTH_URL" 2>/dev/null; true)
+HEALTH_CODE="${HEALTH_CODE:-000}"
 if [[ "$HEALTH_CODE" != "200" ]]; then
   CRITICAL_KIND="BACKEND_DOWN"
   ISSUES+=("CRITICAL_BACKEND_DOWN: ParkEase API unreachable or unhealthy ($PARKEASE_HEALTH_URL -> HTTP $HEALTH_CODE)")
@@ -268,21 +269,23 @@ fi
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 ISSUE_SUMMARY=$(printf '%s; ' "${ISSUES[@]}")
 
-# Cooldown deduplication: 5 min for CRITICAL ParkEase incidents, 30 min for normal alerts
-COOLDOWN_SEC=1800
-if [[ -n "$CRITICAL_KIND" ]]; then
-  COOLDOWN_SEC=300
-fi
+# Cooldown deduplication: 30 min for normal alerts; CRITICAL backend/db outages always attempt recovery on each 5-min run
+SKIP_DISCORD_ALERT=0
 ALERT_HASH=$(printf '%s' "$ISSUE_SUMMARY" | md5sum | awk '{print $1}')
 COOLDOWN_FILE="/tmp/claude-guardian-alert-${ALERT_HASH}"
 if [[ -f "$COOLDOWN_FILE" ]]; then
   LAST_TS=$(cat "$COOLDOWN_FILE" 2>/dev/null || echo "0")
   NOW_TS=$(date +%s)
-  if (( NOW_TS - LAST_TS < COOLDOWN_SEC )); then
+  if [[ -z "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 1800 )); then
     exit 0
   fi
+  if [[ -n "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 300 )); then
+    SKIP_DISCORD_ALERT=1
+  fi
 fi
-date +%s > "$COOLDOWN_FILE"
+if [[ "$SKIP_DISCORD_ALERT" -eq 0 ]]; then
+  date +%s > "$COOLDOWN_FILE"
+fi
 
 echo "[$TIMESTAMP] ANOMALY DETECTED: $ISSUE_SUMMARY" >> "$LOG_FILE"
 
@@ -336,7 +339,7 @@ echo "$AI_OUTPUT" >> "$LOG_FILE"
 echo "----------------------------------------" >> "$LOG_FILE"
 
 # Send Rich Embed + Graph Alert to Discord if configured (distinct style for CRITICAL incidents)
-if [[ -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCORD_ALERT_CHANNEL_ID:-}" ]]; then
+if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCORD_ALERT_CHANNEL_ID:-}" ]]; then
   PAYLOAD=$(node -e '
     const { execSync } = require("child_process");
     const host = process.argv[1];
