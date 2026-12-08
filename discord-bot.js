@@ -182,12 +182,49 @@ client.on("messageCreate", async (message) => {
   if (text === "!db" || text === "!parkease") {
     const healthUrl = (process.env.PARKEASE_HEALTH_URL || "http://127.0.0.1:8091/health").trim();
     const dbUrl = (process.env.PARKEASE_DB_URL || "http://127.0.0.1:8091/baazTuluv").trim();
-    const out = await runShell(`
-      H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null || echo "000")
-      D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${dbUrl}" 2>/dev/null || echo "000")
-      echo "$H|$D"
-    `);
+    const mongoNodes = (
+      process.env.MONGO_NODES ||
+      "103.236.194.89:27017,103.143.40.181:27017,202.170.69.130:27017"
+    )
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+
+    const net = require("net");
+    const checkTcp = (hostPort) =>
+      new Promise((resolve) => {
+        const [host, portStr] = hostPort.split(":");
+        const port = Number(portStr) || 27017;
+        const start = Date.now();
+        const sock = new net.Socket();
+        sock.setTimeout(2500);
+        sock.on("connect", () => {
+          const ms = Date.now() - start;
+          sock.destroy();
+          resolve(`✅ ${hostPort} (${ms}ms)`);
+        });
+        sock.on("timeout", () => {
+          sock.destroy();
+          resolve(`❌ ${hostPort} (timeout)`);
+        });
+        sock.on("error", (err) => {
+          sock.destroy();
+          resolve(`❌ ${hostPort} (${err.code || "err"})`);
+        });
+        sock.connect(port, host);
+      });
+
+    const [out, ...nodeStatuses] = await Promise.all([
+      runShell(`
+        H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null || echo "000")
+        D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${dbUrl}" 2>/dev/null || echo "000")
+        echo "$H|$D"
+      `),
+      ...mongoNodes.map(checkTcp),
+    ]);
+
     const [hCode = "000", dCode = "000"] = out.trim().split("|");
+    const anyNodeDown = nodeStatuses.some((s) => s.startsWith("❌"));
     let stateLabel = "🟢 ALL HEALTHY";
     let color = 0x22c55e;
     if (hCode !== "200") {
@@ -196,14 +233,19 @@ client.on("messageCreate", async (message) => {
     } else if (dCode !== "200") {
       stateLabel = "🗄️ DATABASE DOWN (backend is UP)";
       color = 0xef4444;
+    } else if (anyNodeDown) {
+      stateLabel = "🟡 DEGRADED (1+ DB node unreachable)";
+      color = 0xf59e0b;
     }
+
     const embed = new EmbedBuilder()
-      .setTitle(`🅿️ ParkEase Health — ${os.hostname()}`)
+      .setTitle(`🅿️ ParkEase & DB Servers — ${os.hostname()}`)
       .setColor(color)
       .addFields(
         { name: "Overall", value: stateLabel, inline: false },
         { name: "Backend (/health)", value: hCode === "200" ? "✅ 200 OK" : `❌ HTTP ${hCode}`, inline: true },
-        { name: "Database (/baazTuluv)", value: hCode !== "200" ? "⚠️ Unknown (Backend down)" : dCode === "200" ? "✅ 200 OK" : `❌ HTTP ${dCode} (DB Down)`, inline: true }
+        { name: "Database (/baazTuluv)", value: hCode !== "200" ? "⚠️ Unknown (Backend down)" : dCode === "200" ? "✅ 200 OK" : `❌ HTTP ${dCode} (DB Down)`, inline: true },
+        { name: "MongoDB Nodes (27017)", value: nodeStatuses.join("\n") || "n/a", inline: false }
       )
       .setTimestamp();
     return message.channel.send({ embeds: [embed] }).catch((e) => console.error("Send error:", e.message));
