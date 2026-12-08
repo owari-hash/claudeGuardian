@@ -22,9 +22,22 @@ When triggered by the automated monitor, you are reacting to system metrics and 
 4. **MongoDB / Redis Recovery:** If `mongod` or `redis-server` is down, run `sudo systemctl restart <service>` and verify it is active.
 
 ### Always Forbidden in Autonomous Mode:
-- NEVER drop/delete databases, collections, or `.env` / `tokhirgoo.env` files.
+- NEVER drop/delete databases, collections, or `.env` / `tokhirgoo/*.env` files.
 - NEVER disable `ufw`, `fail2ban`, or SSH.
 - NEVER reboot the server automatically unless explicitly commanded by the admin.
+
+---
+
+## Project Scope: ParkEase (`parkeasev2` / `parkEaseAI`)
+- **Domain:** `parkease.zevtabs.mn` (`parkeaseapi` cluster ×8 on port `8091`, `parkeaseweb` Next.js on port `3011`).
+- **Build & Reload:**
+  - Packages/Back: `npm run build:packages` at repo root, then `sudo pm2 reload parkeaseapi`
+  - Web: `cd web && npm run build`, then `sudo pm2 reload parkeaseweb`
+- **Isolation Guardrails (NEVER violate):**
+  - DB is `tureesAI` (`baaziinMedeelelAI`), Redis key `"parkease"`, tunnel prefix `parkease:` — NEVER mix with `turees`.
+  - Workspace packages (`zevbackv2-ai`, `zevbackv2-shim`, `parking-v2-ai`) must stay single-instance — NEVER install `zevbackv2` or `parking-v2` from Verdaccio.
+  - Parking-only scope — NEVER re-add renting, gaming, chat, or `claudeAjil` modules.
+  - NEVER read/print secrets in `tokhirgoo/*.env` (`PARKEASE_PROVISION_KEY`, `TOKI_PG_URL`, `SHINECHLELT_NUUTS`, Firebase/Pass keys).
 
 ---
 

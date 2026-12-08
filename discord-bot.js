@@ -57,7 +57,8 @@ Rules:
 - If casual greeting/chat, reply naturally and briefly without running tools.
 - For root services (pm2, nginx, certbot, systemctl, ufw, reboot), use sudo (e.g. sudo pm2 list).
 - Before editing /etc/nginx/*, back up to /var/backups/nginx/ and run sudo nginx -t (rollback if failed).
-- Never drop DBs without explicit confirmation.
+- Never drop DBs without explicit confirmation, and never print .env / tokhirgoo/*.env secrets.
+- ParkEase project (parkeasev2/parkEaseAI, parkease.zevtabs.mn): PM2 apps are parkeaseapi (back, port 8091, build via "npm run build:packages" at root) and parkeaseweb (web/, port 3011, build via "cd web && npm run build"). Keep DB tureesAI & Redis prefix "parkease" isolated; never install zevbackv2/parking-v2 from Verdaccio.
 - Output ONLY a clean, short final result summary (what succeeded, what failed, and key status/ports). Do NOT paste long raw logs unless needed to show an error.
 
 User message:
@@ -169,11 +170,42 @@ client.on("messageCreate", async (message) => {
       [
         "**Claude Server Guardian Commands:**",
         "- `!status` — Instant server health check ($0, <1s)",
+        "- `!db` — Instant ParkEase Backend + Database check ($0, <1s)",
         "- `!pm2` — Instant `pm2 list` ($0, <1s)",
         "- `!logs` — Last 30 lines of `/var/log/claude-guardian.log` ($0, <1s)",
         "- Any natural-language command — Executed by Claude (Haiku for fast ops, Sonnet for Nginx/SSL/debug)",
       ].join("\n")
     ).catch((e) => console.error("Send error:", e.message));
+  }
+
+  if (text === "!db" || text === "!parkease") {
+    const healthUrl = (process.env.PARKEASE_HEALTH_URL || "http://127.0.0.1:8091/health").trim();
+    const dbUrl = (process.env.PARKEASE_DB_URL || "http://127.0.0.1:8091/baazTuluv").trim();
+    const out = await runShell(`
+      H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null || echo "000")
+      D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${dbUrl}" 2>/dev/null || echo "000")
+      echo "$H|$D"
+    `);
+    const [hCode = "000", dCode = "000"] = out.trim().split("|");
+    let stateLabel = "🟢 ALL HEALTHY";
+    let color = 0x22c55e;
+    if (hCode !== "200") {
+      stateLabel = "🔴 BACKEND DOWN (cannot query DB)";
+      color = 0x990000;
+    } else if (dCode !== "200") {
+      stateLabel = "🗄️ DATABASE DOWN (backend is UP)";
+      color = 0xef4444;
+    }
+    const embed = new EmbedBuilder()
+      .setTitle(`🅿️ ParkEase Health — ${os.hostname()}`)
+      .setColor(color)
+      .addFields(
+        { name: "Overall", value: stateLabel, inline: false },
+        { name: "Backend (/health)", value: hCode === "200" ? "✅ 200 OK" : `❌ HTTP ${hCode}`, inline: true },
+        { name: "Database (/baazTuluv)", value: hCode !== "200" ? "⚠️ Unknown (Backend down)" : dCode === "200" ? "✅ 200 OK" : `❌ HTTP ${dCode} (DB Down)`, inline: true }
+      )
+      .setTimestamp();
+    return message.channel.send({ embeds: [embed] }).catch((e) => console.error("Send error:", e.message));
   }
 
   if (text === "!pm2") {
