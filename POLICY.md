@@ -21,7 +21,7 @@ When triggered by the automated monitor, you are reacting to system metrics and 
    - If disk >= 85%, clean rotated logs (`sudo journalctl --vacuum-time=3d`, old `*.gz` in `/var/log`, `sudo pm2 flush`).
 4. **MongoDB / Redis Recovery & Read-Only DB Diagnostics:**
    - If `mongod` or `redis-server` is down, run `sudo systemctl restart <service>` and verify it is active.
-   - If `$MONGO_URI` is set in env, you may run **read-only** MongoDB queries (`findOne`, `countDocuments`, `ping`, `dbStats`, `serverStatus`) via `mongosh` or Node (`mongodb` driver) to diagnose data/DB issues for non-stop recovery.
+   - If `$MONGO_URI` is set in env, you may run **read-only** MongoDB queries (`findOne`, `countDocuments`, `ping`, `dbStats`, `serverStatus`) via `mongosh` or Node (`NODE_PATH=/root/parkEaseAI/node_modules node -e ...`) to diagnose data/DB issues for non-stop recovery.
    - **STRICTLY FORBIDDEN:** NEVER print `$MONGO_URI` or DB credentials in output/logs, and NEVER run `drop()`, `dropDatabase()`, `deleteMany()`, or destructive writes autonomously.
 
 ### Always Forbidden in Autonomous Mode:
