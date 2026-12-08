@@ -173,6 +173,7 @@ client.on("messageCreate", async (message) => {
         "- `!db` — Instant ParkEase Backend + Database check ($0, <1s)",
         "- `!pm2` — Instant `pm2 list` ($0, <1s)",
         "- `!logs` — Last 30 lines of `/var/log/claude-guardian.log` ($0, <1s)",
+        "- `!update` — Git pull & restart Claude Guardian itself ($0)",
         "- Any natural-language command — Executed by Claude (Haiku for fast ops, Sonnet for Nginx/SSL/debug)",
       ].join("\n")
     ).catch((e) => console.error("Send error:", e.message));
@@ -264,6 +265,20 @@ client.on("messageCreate", async (message) => {
       console.error("!status error:", e);
       return safeReply(`❌ Status error: ${e.message}`);
     }
+  }
+
+  if (text === "!update") {
+    const repoDir = (process.env.GUARDIAN_REPO_DIR || "/root/claudeGuardian").trim();
+    const out = await runShell(
+      `cd "${repoDir}" && git pull && cp POLICY.md /etc/claude-guardian/ && cp discord-bot.js guardian-monitor.sh ecosystem.config.js /opt/claude-guardian/ && chmod +x /opt/claude-guardian/guardian-monitor.sh`
+    );
+    await sendChunked(message.channel, "🔄 **Guardian Update:**\n```\n" + out.slice(0, 1700) + "\n```\nRestarting bot now...").catch(() => {});
+    const restartChild = spawn("sh", ["-c", "sleep 1 && pm2 restart claude-guardian-bot --update-env"], {
+      detached: true,
+      stdio: "ignore",
+    });
+    restartChild.unref();
+    return;
   }
 
   if (text === "!logs") {
