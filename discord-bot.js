@@ -108,10 +108,7 @@ async function buildStatusPayload() {
 async function buildDbPayload() {
   const healthUrl = (process.env.PARKEASE_HEALTH_URL || "http://127.0.0.1:8091/health").trim();
   const dbUrl = (process.env.PARKEASE_DB_URL || "http://127.0.0.1:8091/baazTuluv").trim();
-  const mongoNodes = (
-    process.env.MONGO_NODES ||
-    "103.236.194.89:27017,103.143.40.181:27017,202.170.69.130:27017"
-  )
+  const mongoNodes = (process.env.MONGO_NODES || "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
@@ -220,14 +217,15 @@ async function buildDbPayload() {
   });
 
   const embed = new EmbedBuilder()
-    .setTitle(`🅿️ ParkEase & MongoDB Cluster — ${os.hostname()}`)
+    .setTitle(`🅿️ ParkEase Health — ${os.hostname()}`)
     .setDescription(
       `**${stateLabel}**\n` +
-        `**Backend (\`/health\`):** ${backTxt}  •  **DB (\`/baazTuluv\`):** ${dbTxt}  •  **Nodes:** \`${onlineTcp}/${tcpList.length}\``
+        `**Backend (\`/health\`):** ${backTxt}  •  **DB (\`/baazTuluv\`):** ${dbTxt}` +
+        (tcpList.length ? `  •  **Nodes:** \`${onlineTcp}/${tcpList.length}\`` : "")
     )
     .setColor(color)
     .addFields(...nodeFields)
-    .setFooter({ text: "Server Guardian • ParkEase + MongoDB ReplicaSet" })
+    .setFooter({ text: "Server Guardian • ParkEase Health" })
     .setTimestamp();
 
   const okSsh = tcpList.map((n) => sshMap[n.host]).filter((s) => s && s.ok);

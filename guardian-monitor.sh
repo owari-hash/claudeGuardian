@@ -193,7 +193,7 @@ if [[ -f /var/log/auth.log ]]; then
         wl = fs.readFileSync("/etc/claude-guardian/whitelist.ips", "utf8")
           .split(/\r?\n/).map(l => l.split("#")[0].trim()).filter(Boolean);
       } catch {}
-      const defaults = ["127.0.0.1", "103.236.194.89", "103.143.40.181", "202.170.69.130"];
+      const defaults = ["127.0.0.1"];
       const safe = new Set([...wl, ...defaults]);
       let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{
         const out = d.trim().split(/\s+/).filter(Boolean).filter(item => {
