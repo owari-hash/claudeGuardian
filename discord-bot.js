@@ -199,6 +199,10 @@ client.on("messageCreate", async (message) => {
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean);
+    const dbSshNodes = (process.env.DB_SSH_NODES || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
 
     const net = require("net");
     const checkTcp = (hostPort) =>
@@ -224,13 +228,24 @@ client.on("messageCreate", async (message) => {
         sock.connect(port, host);
       });
 
-    const [out, ...nodeStatuses] = await Promise.all([
+    const checkSshNode = (target) =>
+      runShell(
+        `ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o ConnectTimeout=3 "${target}" '
+          CPU=$(awk "/^cpu /{u=\\$2+\\$4;t=\\$2+\\$4+\\$5;printf \\"%.0f\\",u*100/t;exit}" /proc/stat)
+          MEM=$(free -m | awk "NR==2{printf \\"%.0f%% (%.1f/%.1fG)\\",(\\$3/\\$2)*100,\\$3/1024,\\$2/1024}")
+          DISK=$(df -BG -P / | awk "NR==2{gsub(/G/,\\"\\",\\$2);gsub(/G/,\\"\\",\\$3);gsub(/G/,\\"\\",\\$4);printf \\"%s (%s/%sG, %sG free)\\",\\$5,\\$3,\\$2,\\$4}")
+          echo "CPU:\${CPU}% | RAM:\${MEM} | Disk:\${DISK}"
+        ' 2>/dev/null || echo "SSH unreachable"`
+      ).then((res) => `🖥️ **${target}:** ${res.trim() || "n/a"}`);
+
+    const [out, nodeStatuses, sshStatuses] = await Promise.all([
       runShell(`
         H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null || echo "000")
         D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${dbUrl}" 2>/dev/null || echo "000")
         echo "$H|$D"
       `),
-      ...mongoNodes.map(checkTcp),
+      Promise.all(mongoNodes.map(checkTcp)),
+      Promise.all(dbSshNodes.map(checkSshNode)),
     ]);
 
     const [hCode = "000", dCode = "000"] = out.trim().split("|");
@@ -248,15 +263,20 @@ client.on("messageCreate", async (message) => {
       color = 0xf59e0b;
     }
 
+    const fields = [
+      { name: "Overall", value: stateLabel, inline: false },
+      { name: "Backend (/health)", value: hCode === "200" ? "✅ 200 OK" : `❌ HTTP ${hCode}`, inline: true },
+      { name: "Database (/baazTuluv)", value: hCode !== "200" ? "⚠️ Unknown (Backend down)" : dCode === "200" ? "✅ 200 OK" : `❌ HTTP ${dCode} (DB Down)`, inline: true },
+      { name: "MongoDB Nodes (27017)", value: nodeStatuses.join("\n") || "n/a", inline: false },
+    ];
+    if (sshStatuses.length) {
+      fields.push({ name: "DB Servers (CPU / RAM / Storage)", value: sshStatuses.join("\n").slice(0, 1000), inline: false });
+    }
+
     const embed = new EmbedBuilder()
       .setTitle(`🅿️ ParkEase & DB Servers — ${os.hostname()}`)
       .setColor(color)
-      .addFields(
-        { name: "Overall", value: stateLabel, inline: false },
-        { name: "Backend (/health)", value: hCode === "200" ? "✅ 200 OK" : `❌ HTTP ${hCode}`, inline: true },
-        { name: "Database (/baazTuluv)", value: hCode !== "200" ? "⚠️ Unknown (Backend down)" : dCode === "200" ? "✅ 200 OK" : `❌ HTTP ${dCode} (DB Down)`, inline: true },
-        { name: "MongoDB Nodes (27017)", value: nodeStatuses.join("\n") || "n/a", inline: false }
-      )
+      .addFields(...fields)
       .setTimestamp();
     return message.channel.send({ embeds: [embed] }).catch((e) => console.error("Send error:", e.message));
   }
