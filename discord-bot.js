@@ -289,7 +289,8 @@ Rules:
 - If casual greeting/chat, reply naturally and briefly without running tools.
 - For root services (pm2, nginx, certbot, systemctl, ufw, reboot), use sudo (e.g. sudo pm2 list).
 - Before editing /etc/nginx/*, back up to /var/backups/nginx/ and run sudo nginx -t (rollback if failed).
-- Never drop DBs without explicit confirmation, and never print .env / tokhirgoo/*.env secrets.
+- Never drop DBs without explicit confirmation, and never print .env / tokhirgoo/*.env secrets or $MONGO_URI.
+- Read-only DB diagnostics: if $MONGO_URI is set in env, you may run read-only findOne / countDocuments / dbStats / ping via mongosh or node to inspect DB data/logs.
 - ParkEase project (parkeasev2/parkEaseAI, parkease.zevtabs.mn): PM2 apps are parkeaseapi (back, port 8091, build via "npm run build:packages" at root) and parkeaseweb (web/, port 3011, build via "cd web && npm run build"). Keep DB tureesAI & Redis prefix "parkease" isolated; never install zevbackv2/parking-v2 from Verdaccio.
 - Output ONLY a clean, short final result summary (what succeeded, what failed, and key status/ports). Do NOT paste long raw logs unless needed to show an error.
 
@@ -313,7 +314,7 @@ ${userInstruction}`;
           "-u",
           "claude-guard",
           "-w",
-          "ANTHROPIC_API_KEY",
+          "ANTHROPIC_API_KEY,MONGO_URI",
           "--",
           "env",
           "HOME=/home/claude-guard",
@@ -324,7 +325,11 @@ ${userInstruction}`;
 
     const child = spawn(cmd, args, {
       cwd: "/opt/claude-guardian",
-      env: { ...process.env, ANTHROPIC_API_KEY: (process.env.ANTHROPIC_API_KEY || "").trim() },
+      env: {
+        ...process.env,
+        ANTHROPIC_API_KEY: (process.env.ANTHROPIC_API_KEY || "").trim(),
+        MONGO_URI: (process.env.MONGO_URI || "").trim(),
+      },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });

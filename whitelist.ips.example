@@ -1,4 +1,6 @@
 # Add IPs that must NEVER be banned (one per line)
 127.0.0.1
+# ParkEase Main DB Server:
+103.236.194.107
 # Your office / home / coworkers Termius IPs:
 # 203.0.113.10
