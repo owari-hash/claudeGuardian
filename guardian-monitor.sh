@@ -316,7 +316,7 @@ System snapshot:
 $SNAPSHOT"
 
 if [[ $EUID -eq 0 ]]; then
-  AI_OUTPUT=$(ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" runuser -u claude-guard -w ANTHROPIC_API_KEY -- env \
+  AI_OUTPUT=$(cd /opt/claude-guardian && ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" runuser -u claude-guard -w ANTHROPIC_API_KEY -- env \
     "HOME=/home/claude-guard" \
     claude -p "$PROMPT" \
     --system-prompt "$SYS_PROMPT" \

@@ -325,6 +325,7 @@ ${userInstruction}`;
       : claudeArgs;
 
     const child = spawn(cmd, args, {
+      cwd: "/opt/claude-guardian",
       env: { ...process.env, ANTHROPIC_API_KEY: (process.env.ANTHROPIC_API_KEY || "").trim() },
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
