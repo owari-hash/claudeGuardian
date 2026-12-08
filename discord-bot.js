@@ -130,6 +130,16 @@ const client = new Client({
 client.once("clientReady", () => {
   console.log(`Claude Server Guardian bot online as ${client.user.tag} on ${os.hostname()}`);
   appendLog(`BOT STARTED as ${client.user.tag}`);
+  const flagFile = "/tmp/claude-guardian-updated-channel";
+  if (fs.existsSync(flagFile)) {
+    try {
+      const chId = fs.readFileSync(flagFile, "utf8").trim();
+      fs.unlinkSync(flagFile);
+      if (chId) {
+        client.channels.fetch(chId).then((ch) => ch?.send("✅ Guardian updated & back online!")).catch(() => {});
+      }
+    } catch {}
+  }
 });
 
 client.on("messageCreate", async (message) => {
@@ -315,6 +325,7 @@ client.on("messageCreate", async (message) => {
       `cd "${repoDir}" && git pull && cp POLICY.md /etc/claude-guardian/ && cp discord-bot.js guardian-monitor.sh ecosystem.config.js /opt/claude-guardian/ && chmod +x /opt/claude-guardian/guardian-monitor.sh`
     );
     await sendChunked(message.channel, "🔄 **Guardian Update:**\n```\n" + out.slice(0, 1700) + "\n```\nRestarting bot now...").catch(() => {});
+    try { fs.writeFileSync("/tmp/claude-guardian-updated-channel", message.channel.id); } catch {}
     const restartChild = spawn("sh", ["-c", "sleep 1 && pm2 restart claude-guardian-bot --update-env"], {
       detached: true,
       stdio: "ignore",
