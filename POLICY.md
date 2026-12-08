@@ -10,7 +10,7 @@ When triggered by the automated monitor, you are reacting to system metrics and 
 ### Autonomous Auto-Fix Actions (Allowed & Expected):
 1. **PM2 & Live App Bug Fixes:**
    - If a PM2 app is `errored`, `stopped`, in a crash loop, or logging recurring runtime/config errors:
-     - Inspect the failing file/config, **create a backup** (`cp <file> <file>.bak.$(date +%s)`), fix the bug cleanly, verify syntax (`node --check` or build), and run `sudo pm2 reload <name>` (or `sudo pm2 restart <name>`).
+     - Inspect the failing file/config, **create a backup outside the git repo** (`mkdir -p /var/backups/parkease && cp <file> /var/backups/parkease/$(basename <file>).bak.$(date +%s)`), fix the bug cleanly, verify syntax (`node --check` or build), run `sudo pm2 reload <name>` (or `sudo pm2 restart <name>`), and report the `git diff` so the admin can sync it to GitHub.
 2. **Nginx & SSL Auto-Fix:**
    - If `sudo nginx -t` fails, **back up `/etc/nginx/` to `/var/backups/nginx/`**, fix the syntax/config issue, verify `sudo nginx -t` passes, then `sudo systemctl reload nginx` (if `nginx -t` still fails, **restore the backup immediately**).
    - If a `proxy_pass` port is dead because its PM2 app stopped, restart/start the matching PM2 app. (Do NOT delete a live vhost without clear evidence — alert the admin if an unknown vhost has no app on disk.)
