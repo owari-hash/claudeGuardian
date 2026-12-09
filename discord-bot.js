@@ -238,6 +238,7 @@ async function buildStatusPayload() {
     },
   };
 
+  const claudeUsage = getClaudeUsageSummary();
   const embed = new EmbedBuilder()
     .setTitle(`📊 Серверийн ерөнхий төлөв — ${os.hostname()}`)
     .setDescription(
@@ -248,7 +249,8 @@ async function buildStatusPayload() {
     .addFields(
       { name: `⚡ Процессор (${cores} цөм)`, value: `\`${makeBar(cpu)}\``, inline: true },
       { name: `🧠 Санах ой (RAM)`, value: `\`${makeBar(mem)}\`\n${memDetail}`, inline: true },
-      { name: `💾 Диск (Хадгалах зай)`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true }
+      { name: `💾 Диск (Хадгалах зай)`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true },
+      { name: "🤖 Claude CLI Ашиглалт (Monthly Plan)", value: formatClaudeUsageInline(claudeUsage), inline: false }
     )
     .setImage(darkChartUrl(chartCfg, 540, 220))
     .setFooter({ text: "Серверийн хамгаалагч • Шууд хяналт" })
