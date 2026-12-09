@@ -472,7 +472,7 @@ if (( LAST_TS > 0 )); then
   if [[ -z "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 1200 )); then
     exit 0
   fi
-  if [[ -n "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 300 )); then
+  if [[ -n "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 600 )); then
     SKIP_DISCORD_ALERT=1
   fi
 fi
