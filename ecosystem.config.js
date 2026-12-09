@@ -21,5 +21,14 @@ module.exports = {
       autorestart: false,
       cron_restart: "*/5 * * * *",
     },
+    {
+      name: "claude-guardian-fast-probe",
+      script: `${__dirname}/fast-critical-probe.sh`,
+      interpreter: "bash",
+      cwd: __dirname,
+      instances: 1,
+      autorestart: false,
+      cron_restart: "* * * * *",
+    },
   ],
 };

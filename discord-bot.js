@@ -51,7 +51,7 @@ async function buildStatusPayload() {
     MEM_INFO=$(free -m | awk 'NR==2{printf "%.0f|%.1f/%.1f GB", ($3/$2)*100, $3/1024, $2/1024}' 2>/dev/null || echo "0|n/a")
     DISK_INFO=$(df -BG -P / | awk 'NR==2{gsub(/G/,"",$2);gsub(/G/,"",$3);gsub(/G/,"",$4);gsub(/%/,"",$5);printf "%s|%s/%s GB (%s GB free)", $5, $3, $2, $4}' 2>/dev/null || echo "0|n/a")
     UP=$(uptime -p 2>/dev/null || uptime | awk -F',' '{print $1}')
-    PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})' 2>/dev/null || echo "n/a")
+    PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor"&&p.name!=="claude-guardian-fast-probe");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})' 2>/dev/null || echo "n/a")
     printf "%s|%s|%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM_INFO:-0|n/a}" "\${DISK_INFO:-0|n/a}" "\${UP:-n/a}" "\${PM2_OK:-n/a}"
   `);
   const parts = raw.trim().split("|");
@@ -419,6 +419,33 @@ client.on("interactionCreate", async (interaction) => {
     const payload = await buildStatusPayload();
     return interaction.editReply(payload).catch(() => {});
   }
+  if (interaction.customId === "critical_view_logs") {
+    await interaction.deferReply({ ephemeral: true }).catch(() => {});
+    const logs = await runShell(
+      `pm2 logs parkeaseapi --err --lines 25 --nostream --raw 2>/dev/null | tail -n 25 || tail -n 25 ${LOG_FILE} 2>/dev/null || echo "Лог олдсонгүй."`
+    );
+    return interaction
+      .editReply({
+        content: `📜 **Сүүлийн алдааны бүртгэл:**\n\`\`\`\n${logs.slice(-1800)}\n\`\`\``,
+      })
+      .catch(() => {});
+  }
+  if (interaction.customId === "critical_reload_api") {
+    await interaction.deferReply({ ephemeral: true }).catch(() => {});
+    const res = await runShell(
+      `pm2 reload parkeaseapi 2>&1 || sudo pm2 reload parkeaseapi 2>&1`
+    );
+    const healthUrl = (process.env.PARKEASE_HEALTH_URL || "http://127.0.0.1:8091/health").trim();
+    const code = (
+      await runShell(`sleep 2 && curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "${healthUrl}" 2>/dev/null; true`)
+    ).trim();
+    const okTxt = code === "200" ? "🟢 Хэвийн (`200 OK`)" : `🔴 Хариу: \`HTTP ${code || "000"}\``;
+    return interaction
+      .editReply({
+        content: `🔄 **\`parkeaseapi\` дахин ачааллаа**\n• **Шалгалт:** ${okTxt}\n\`\`\`\n${res.slice(-1400)}\n\`\`\``,
+      })
+      .catch(() => {});
+  }
 });
 
 client.on("messageCreate", async (message) => {
@@ -457,15 +484,95 @@ client.on("messageCreate", async (message) => {
     return sendChunked(
       message.channel,
       [
-        "**Claude Server Guardian Commands:**",
-        "- `!status` — Instant server health check ($0, <1s)",
-        "- `!db` — Instant ParkEase Backend + Database check ($0, <1s)",
-        "- `!pm2` — Instant `pm2 list` ($0, <1s)",
-        "- `!logs` — Last 30 lines of `/var/log/claude-guardian.log` ($0, <1s)",
-        "- `!update` — Git pull & restart Claude Guardian itself ($0)",
-        "- Any natural-language command — Executed by Claude (Haiku for fast ops, Sonnet for Nginx/SSL/debug)",
+        "**🛡️ Серверийн Хамгаалагч — Командууд:**",
+        "- `!status` — Серверийн ерөнхий төлөв (CPU, RAM, Диск, PM2) — \$0",
+        "- `!db` — ParkEase үндсэн сервер болон өгөгдлийн сангийн шалгалт — \$0",
+        "- `!pm2` — Ажиллаж буй програмуудын жагсаалт — \$0",
+        "- `!uptime` — Саатлын түүх ба тасралтгүй ажилласан хувь — \$0",
+        "- `!pause 15m` — Засвар/шинэчлэлтийн үед анхааруулга түр зогсоох (жишээ: `15m`, `1h`)",
+        "- `!resume` — Түр зогсоосон хяналтыг буцааж асаах",
+        "- `!logs` — Хамгаалагчийн сүүлийн 30 мөр лог харах — \$0",
+        "- `!update` — Хамгаалагчийг өөрийг нь шинэчлэх — \$0",
+        "- Энгийн текстээр бичвэл AI инженер өөрөө шалгаж засна.",
       ].join("\n")
     ).catch((e) => console.error("Send error:", e.message));
+  }
+
+  if (text.startsWith("!pause")) {
+    const arg = text.split(/\s+/)[1] || "15m";
+    const m = arg.match(/^(\d+)([mh]?)$/i);
+    if (!m) {
+      return safeReply("⏱️ Хугацааг зөв бичнэ үү. Жишээ: `!pause 15m` эсвэл `!pause 1h`");
+    }
+    const num = Number(m[1]);
+    const unit = (m[2] || "m").toLowerCase();
+    const sec = Math.min(86400, Math.max(60, unit === "h" ? num * 3600 : num * 60));
+    const until = Math.floor(Date.now() / 1000) + sec;
+    try {
+      fs.writeFileSync("/tmp/claude-guardian-paused-until", String(until));
+      const untilStr = new Date(until * 1000).toLocaleTimeString("en-GB", { hour12: false });
+      return safeReply(`⏸️ **Хяналтын мэдэгдлийг түр зогсоолоо** (${arg}, \`${untilStr}\` хүртэл).\nБуцааж асаах бол \`!resume\` гэж бичнэ үү.`);
+    } catch (e) {
+      return safeReply(`❌ Алдаа: ${e.message}`);
+    }
+  }
+
+  if (text === "!resume") {
+    try {
+      if (fs.existsSync("/tmp/claude-guardian-paused-until")) {
+        fs.unlinkSync("/tmp/claude-guardian-paused-until");
+      }
+      return safeReply("▶️ **Хяналтын мэдэгдэл буцаж идэвхэжлээ.**");
+    } catch (e) {
+      return safeReply(`❌ Алдаа: ${e.message}`);
+    }
+  }
+
+  if (text === "!uptime") {
+    try {
+      const incFile = "/var/log/claude-guardian-incidents.log";
+      let lines = [];
+      if (fs.existsSync(incFile)) {
+        lines = fs
+          .readFileSync(incFile, "utf8")
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((l) => {
+            try { return JSON.parse(l); } catch { return null; }
+          })
+          .filter(Boolean);
+      }
+      const nowSec = Math.floor(Date.now() / 1000);
+      const cut7 = nowSec - 7 * 86400;
+      const rec7 = lines.filter((e) => e.event === "RECOVERED" && e.ts >= cut7);
+      const downSec7 = rec7.reduce((s, e) => s + (Number(e.downtimeSec) || 0), 0);
+      const uptime7 = Math.max(0, 100 - (downSec7 / (7 * 86400)) * 100).toFixed(2);
+      const recAll = lines.filter((e) => e.event === "RECOVERED");
+      const fmtDur = (sec) => {
+        if (sec >= 3600) return `${Math.floor(sec / 3600)}ц ${Math.floor((sec % 3600) / 60)}м ${sec % 60}с`;
+        if (sec >= 60) return `${Math.floor(sec / 60)}м ${sec % 60}с`;
+        return `${sec}с`;
+      };
+      const recent = recAll
+        .slice(-5)
+        .reverse()
+        .map((e) => `• **${e.kind}** — \`${fmtDur(Number(e.downtimeSec) || 0)}\` (<t:${e.ts}:R>)`)
+        .join("\n");
+      const embed = new EmbedBuilder()
+        .setTitle(`📈 Найдвартай ажиллагааны тайлан — ${os.hostname()}`)
+        .setColor(rec7.length === 0 ? 0x22c55e : 0xf59e0b)
+        .addFields(
+          { name: "🟢 Сүүлийн 7 хоног", value: `**${uptime7}%** хэвийн`, inline: true },
+          { name: "⚡ 7 хоногийн саатал", value: `\`${rec7.length}\` удаа`, inline: true },
+          { name: "⏱️ Нийт тасалдал (7 хоног)", value: `\`${fmtDur(downSec7)}\``, inline: true },
+          { name: "📜 Сүүлийн саатлууд", value: recent || "Саатал бүртгэгдээгүй байна 🎉", inline: false }
+        )
+        .setFooter({ text: "Серверийн хамгаалагч • Найдвартай байдлын бүртгэл" })
+        .setTimestamp();
+      return await message.channel.send({ embeds: [embed] });
+    } catch (e) {
+      return safeReply(`❌ Тайлан уншихад алдаа гарлаа: ${e.message}`);
+    }
   }
 
   if (text === "!db" || text === "!parkease" || text === "!health") {
@@ -498,7 +605,7 @@ client.on("messageCreate", async (message) => {
   if (text === "!update") {
     const repoDir = (process.env.GUARDIAN_REPO_DIR || "/root/claudeGuardian").trim();
     const out = await runShell(
-      `cd "${repoDir}" && git pull && cp POLICY.md /etc/claude-guardian/ && cp discord-bot.js guardian-monitor.sh ecosystem.config.js /opt/claude-guardian/ && chmod +x /opt/claude-guardian/guardian-monitor.sh`
+      `cd "${repoDir}" && git pull && cp POLICY.md /etc/claude-guardian/ && cp discord-bot.js guardian-monitor.sh fast-critical-probe.sh ecosystem.config.js /opt/claude-guardian/ && chmod +x /opt/claude-guardian/guardian-monitor.sh /opt/claude-guardian/fast-critical-probe.sh`
     );
     await sendChunked(message.channel, "🔄 **Guardian Update:**\n```\n" + out.slice(0, 1700) + "\n```\nRestarting bot now...").catch(() => {});
     try { fs.writeFileSync("/tmp/claude-guardian-updated-channel", message.channel.id); } catch {}

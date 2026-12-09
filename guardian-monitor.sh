@@ -11,6 +11,16 @@ LOCK_FILE="/var/lock/claude-guardian-monitor.lock"
 exec 200>"$LOCK_FILE"
 flock -n 200 || exit 0
 
+# Respect maintenance mode (!pause)
+PAUSE_FILE="/tmp/claude-guardian-paused-until"
+if [[ -f "$PAUSE_FILE" ]]; then
+  PAUSED_UNTIL=$(cat "$PAUSE_FILE" 2>/dev/null || echo "0")
+  if [[ "$PAUSED_UNTIL" =~ ^[0-9]+$ ]] && (( $(date +%s) < PAUSED_UNTIL )); then
+    exit 0
+  fi
+  rm -f "$PAUSE_FILE"
+fi
+
 if [[ -f "$ENV_FILE" ]]; then
   set -a
   # shellcheck disable=SC1090
@@ -56,7 +66,7 @@ if command -v pm2 >/dev/null 2>&1; then
     try { prev = JSON.parse(fs.readFileSync(stateFile, "utf8")); } catch {}
     let d=""; process.stdin.on("data",c=>d+=c); process.stdin.on("end",()=>{
       try {
-        const list = JSON.parse(d || "[]").filter(p => p.name !== "claude-guardian-monitor");
+        const list = JSON.parse(d || "[]").filter(p => p.name !== "claude-guardian-monitor" && p.name !== "claude-guardian-fast-probe");
         const next = {};
         const issues = [];
         for (const p of list) {
@@ -88,6 +98,12 @@ if command -v pm2 >/dev/null 2>&1; then
   if [[ -n "$PM2_LOG_HITS" ]]; then
     ISSUES+=("PM2_LOG_ERROR: recent DB disconnect or runtime error")
     SNAPSHOT+=$'\n=== RECENT PM2 LOG ERRORS ===\n'"$PM2_LOG_HITS"
+  fi
+  # Check ParkEase API logs (last 6 min) for QPay / eBarimt / POSAPI / Mongo error spikes
+  PARKEASE_APP_ERRS=$(find /root/.pm2/logs -type f -mmin -6 -name "parkeaseapi*.log" 2>/dev/null | xargs -r tail -n 100 2>/dev/null | grep -iE "QPay|ebarimt|POSAPI|MongoServerError|ECONNRESET" | tail -n 20 || true)
+  if [[ -n "$PARKEASE_APP_ERRS" ]] && (( $(printf '%s\n' "$PARKEASE_APP_ERRS" | wc -l) >= 5 )); then
+    ISSUES+=("PARKEASE_APP_ERROR: repeated QPay/eBarimt/DB errors in parkeaseapi logs")
+    SNAPSHOT+=$'\n=== PARKEASE APP ERRORS ===\n'"$PARKEASE_APP_ERRS"
   fi
 fi
 
@@ -182,23 +198,27 @@ if [[ "$WEB_CODE" == "000" || "$WEB_CODE" -ge 500 ]]; then
 fi
 
 # If previously critical and now ALL critical probes are healthy, send recovery card to critical channel
+INCIDENT_LOG="/var/log/claude-guardian-incidents.log"
 CRITICAL_CHANNEL="${DISCORD_CRITICAL_CHANNEL_ID:-${DISCORD_ALERT_CHANNEL_ID:-}}"
 if [[ -z "$CRITICAL_KIND" && -f "$CRITICAL_STATE_FILE" ]]; then
   PREV_RAW=$(cat "$CRITICAL_STATE_FILE" 2>/dev/null || echo "INCIDENT|0")
   PREV_KIND="${PREV_RAW%%|*}"
   PREV_TS="${PREV_RAW#*|}"
   rm -f "$CRITICAL_STATE_FILE"
+  DOWNTIME_SEC=0
   DOWNTIME_TEXT="unknown"
   if [[ "$PREV_TS" =~ ^[0-9]+$ && "$PREV_TS" -gt 0 ]]; then
-    DIFF=$(( $(date +%s) - PREV_TS ))
+    DOWNTIME_SEC=$(( $(date +%s) - PREV_TS ))
+    DIFF="$DOWNTIME_SEC"
     if (( DIFF >= 3600 )); then
-      DOWNTIME_TEXT="$((DIFF/3600))h $(((DIFF%3600)/60))m $((DIFF%60))s"
+      DOWNTIME_TEXT="$((DIFF/3600))ц $(((DIFF%3600)/60))м $((DIFF%60))с"
     elif (( DIFF >= 60 )); then
-      DOWNTIME_TEXT="$((DIFF/60))m $((DIFF%60))s"
+      DOWNTIME_TEXT="$((DIFF/60))м $((DIFF%60))с"
     else
-      DOWNTIME_TEXT="${DIFF}s"
+      DOWNTIME_TEXT="${DIFF}с"
     fi
   fi
+  printf '{"ts":%s,"event":"RECOVERED","kind":"%s","downtimeSec":%s}\n' "$(date +%s)" "$PREV_KIND" "$DOWNTIME_SEC" >> "$INCIDENT_LOG" 2>/dev/null || true
   if [[ -n "${DISCORD_BOT_TOKEN:-}" && -n "$CRITICAL_CHANNEL" ]]; then
     REC_PAYLOAD=$(node -e '
       const kinds = {
@@ -242,6 +262,7 @@ if [[ -n "$CRITICAL_KIND" ]]; then
   fi
   if [[ ! "$EXISTING_TS" =~ ^[0-9]+$ ]]; then
     EXISTING_TS=$(date +%s)
+    printf '{"ts":%s,"event":"DOWN","kind":"%s"}\n' "$EXISTING_TS" "$CRITICAL_KIND" >> "$INCIDENT_LOG" 2>/dev/null || true
   fi
   echo "${CRITICAL_KIND}|${EXISTING_TS}" > "$CRITICAL_STATE_FILE"
 fi
@@ -257,6 +278,13 @@ if command -v nginx >/dev/null 2>&1; then
     if [[ "${ERR_COUNT:-0}" -ge 5 ]]; then
       ISSUES+=("NGINX_ERRORS: $ERR_COUNT recent errors in error.log")
       SNAPSHOT+=$'\n=== NGINX ERROR LOG (last 30) ===\n'"$(tail -n 30 /var/log/nginx/error.log 2>/dev/null || true)"
+    fi
+  fi
+  if [[ -f /var/log/nginx/access.log ]]; then
+    NGINX_5XX=$(tail -n 300 /var/log/nginx/access.log 2>/dev/null | grep -cE '" 50[0234] ' || true)
+    if [[ "${NGINX_5XX:-0}" -ge 15 ]]; then
+      ISSUES+=("NGINX_5XX_SPIKE: $NGINX_5XX HTTP 5xx responses in last 300 requests")
+      SNAPSHOT+=$'\n=== NGINX 5XX SAMPLE ===\n'"$(tail -n 300 /var/log/nginx/access.log 2>/dev/null | grep -E '" 50[0234] ' | tail -n 15 || true)"
     fi
   fi
   # Check if any Nginx proxy_pass 127.0.0.1:PORT has no listener
@@ -579,7 +607,9 @@ if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "$TARGET_
           type: 1,
           components: [
             { type: 2, style: 2, label: "Серверийн төлөв", emoji: { name: "📊" }, custom_id: "critical_check_status" },
-            { type: 2, style: 1, label: "Систем ба Бааз", emoji: { name: "🗄️" }, custom_id: "critical_check_db" }
+            { type: 2, style: 1, label: "Систем ба Бааз", emoji: { name: "🗄️" }, custom_id: "critical_check_db" },
+            { type: 2, style: 2, label: "Сүүлийн алдаа", emoji: { name: "📜" }, custom_id: "critical_view_logs" },
+            { type: 2, style: 4, label: "Сервер дахин асаах", emoji: { name: "🔄" }, custom_id: "critical_reload_api" }
           ]
         }]
       }));
