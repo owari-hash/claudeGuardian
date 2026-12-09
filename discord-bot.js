@@ -175,6 +175,106 @@ function getClaudeUsageSummary() {
   return { h5, today, month, lastUsedTs };
 }
 
+let claudeQuotaCache = { ts: 0, data: null, err: null };
+
+function readClaudeOAuthInfo() {
+  const credPaths = Array.from(
+    new Set([
+      "/home/claude-guard/.claude/.credentials.json",
+      path.join(os.homedir(), ".claude", ".credentials.json"),
+    ])
+  );
+  for (const p of credPaths) {
+    try {
+      if (!fs.existsSync(p)) continue;
+      const raw = JSON.parse(fs.readFileSync(p, "utf8"));
+      const oauth = raw?.claudeAiOauth;
+      if (oauth?.accessToken) {
+        return {
+          token: String(oauth.accessToken).trim(),
+          plan: String(oauth.subscriptionType || "").trim(),
+        };
+      }
+    } catch {}
+  }
+  const envTok = (process.env.CLAUDE_CODE_OAUTH_TOKEN || "").trim();
+  if (envTok) return { token: envTok, plan: "" };
+  return null;
+}
+
+async function fetchClaudePlanQuota({ force = false } = {}) {
+  const now = Date.now();
+  if (!force && claudeQuotaCache.data && now - claudeQuotaCache.ts < 60_000) {
+    return claudeQuotaCache.data;
+  }
+  const info = readClaudeOAuthInfo();
+  if (!info?.token) {
+    return { ok: false, error: "OAuth нэвтрэлт олдсонгүй (`claude auth login`)" };
+  }
+  try {
+    const res = await fetch("https://api.anthropic.com/api/oauth/usage", {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${info.token}`,
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "claude-code/2.1.89",
+        "Content-Type": "application/json",
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      const msg = `HTTP ${res.status}`;
+      if (claudeQuotaCache.data) return { ...claudeQuotaCache.data, stale: true };
+      return { ok: false, error: msg, plan: info.plan };
+    }
+    const json = await res.json();
+    const result = { ok: true, plan: info.plan, usage: json };
+    claudeQuotaCache = { ts: now, data: result, err: null };
+    return result;
+  } catch (e) {
+    if (claudeQuotaCache.data) return { ...claudeQuotaCache.data, stale: true };
+    return { ok: false, error: e.message, plan: info.plan };
+  }
+}
+
+function formatResetTs(iso, style = "t") {
+  const ms = Date.parse(iso || "");
+  if (!Number.isFinite(ms)) return "";
+  const sec = Math.floor(ms / 1000);
+  return `<t:${sec}:${style}> (<t:${sec}:R>)`;
+}
+
+function formatClaudeQuotaInline(quota, localUsage) {
+  if (quota?.ok && quota.usage) {
+    const q = quota.usage;
+    const lines = [];
+    if (q.five_hour && q.five_hour.utilization != null) {
+      const pct = Math.round(Number(q.five_hour.utilization) || 0);
+      const rst = formatResetTs(q.five_hour.resets_at, "t");
+      lines.push(`⏱️ **Current session (5ц):** \`${makeBar(pct)}\` used${rst ? ` • Resets ${rst}` : ""}`);
+    }
+    if (q.seven_day && q.seven_day.utilization != null) {
+      const pct = Math.round(Number(q.seven_day.utilization) || 0);
+      const rst = formatResetTs(q.seven_day.resets_at, "f");
+      lines.push(`📅 **This week (7 хоног):** \`${makeBar(pct)}\` used${rst ? ` • Resets ${rst}` : ""}`);
+    }
+    const extras = [];
+    if (q.seven_day_sonnet?.utilization != null) {
+      extras.push(`Sonnet: \`${Math.round(Number(q.seven_day_sonnet.utilization) || 0)}%\``);
+    }
+    if (q.seven_day_opus?.utilization != null) {
+      extras.push(`Opus: \`${Math.round(Number(q.seven_day_opus.utilization) || 0)}%\``);
+    }
+    if (localUsage?.month?.reqs > 0) {
+      extras.push(`Энэ сар: \`${localUsage.month.reqs}\` удаа`);
+    }
+    if (extras.length > 0) lines.push(`🧠 ${extras.join(" • ")}`);
+    if (lines.length > 0) return lines.join("\n");
+  }
+  const fallbackErr = quota?.error ? `⚠️ Эрхийн мэдээлэл авч чадсангүй (\`${quota.error}\`)\n` : "";
+  return fallbackErr + formatClaudeUsageInline(localUsage);
+}
+
 function formatClaudeUsageInline(u) {
   if (!u || u.month.reqs === 0) {
     return "Одоогоор ашиглалт бүртгэгдээгүй байна (`Monthly Plan`)";
@@ -198,15 +298,18 @@ function formatClaudeUsageInline(u) {
 }
 
 async function buildStatusPayload() {
-  const raw = await runShell(`
-    CPU=$(node -e 'const fs=require("fs");const r=()=>{const a=fs.readFileSync("/proc/stat","utf8").split("\\n")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)' 2>/dev/null || echo 0)
-    CORES=$(nproc 2>/dev/null || echo 1)
-    MEM_INFO=$(free -m | awk 'NR==2{printf "%.0f|%.1f/%.1f GB", ($3/$2)*100, $3/1024, $2/1024}' 2>/dev/null || echo "0|n/a")
-    DISK_INFO=$(df -BG -P / | awk 'NR==2{gsub(/G/,"",$2);gsub(/G/,"",$3);gsub(/G/,"",$4);gsub(/%/,"",$5);printf "%s|%s/%s GB (%s GB free)", $5, $3, $2, $4}' 2>/dev/null || echo "0|n/a")
-    UP=$(uptime -p 2>/dev/null || uptime | awk -F',' '{print $1}')
-    PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor"&&p.name!=="claude-guardian-fast-probe");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})' 2>/dev/null || echo "n/a")
-    printf "%s|%s|%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM_INFO:-0|n/a}" "\${DISK_INFO:-0|n/a}" "\${UP:-n/a}" "\${PM2_OK:-n/a}"
-  `);
+  const [raw, claudeQuota] = await Promise.all([
+    runShell(`
+      CPU=$(node -e 'const fs=require("fs");const r=()=>{const a=fs.readFileSync("/proc/stat","utf8").split("\\n")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)' 2>/dev/null || echo 0)
+      CORES=$(nproc 2>/dev/null || echo 1)
+      MEM_INFO=$(free -m | awk 'NR==2{printf "%.0f|%.1f/%.1f GB", ($3/$2)*100, $3/1024, $2/1024}' 2>/dev/null || echo "0|n/a")
+      DISK_INFO=$(df -BG -P / | awk 'NR==2{gsub(/G/,"",$2);gsub(/G/,"",$3);gsub(/G/,"",$4);gsub(/%/,"",$5);printf "%s|%s/%s GB (%s GB free)", $5, $3, $2, $4}' 2>/dev/null || echo "0|n/a")
+      UP=$(uptime -p 2>/dev/null || uptime | awk -F',' '{print $1}')
+      PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor"&&p.name!=="claude-guardian-fast-probe");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})' 2>/dev/null || echo "n/a")
+      printf "%s|%s|%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM_INFO:-0|n/a}" "\${DISK_INFO:-0|n/a}" "\${UP:-n/a}" "\${PM2_OK:-n/a}"
+    `),
+    fetchClaudePlanQuota(),
+  ]);
   const parts = raw.trim().split("|");
   const cpu = Number(parts[0]) || 0;
   const cores = parts[1] || "1";
@@ -250,7 +353,7 @@ async function buildStatusPayload() {
       { name: `⚡ Процессор (${cores} цөм)`, value: `\`${makeBar(cpu)}\``, inline: true },
       { name: `🧠 Санах ой (RAM)`, value: `\`${makeBar(mem)}\`\n${memDetail}`, inline: true },
       { name: `💾 Диск (Хадгалах зай)`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true },
-      { name: "🤖 Claude CLI Ашиглалт (Monthly Plan)", value: formatClaudeUsageInline(claudeUsage), inline: false }
+      { name: "🤖 Claude CLI Ашиглалт (Monthly Plan)", value: formatClaudeQuotaInline(claudeQuota, claudeUsage), inline: false }
     )
     .setImage(darkChartUrl(chartCfg, 540, 220))
     .setFooter({ text: "Серверийн хамгаалагч • Шууд хяналт" })
@@ -452,7 +555,7 @@ async function buildLiveDashboardPayload() {
       s.on("error", () => { s.destroy(); resolve(false); });
     });
 
-  const [raw, redisOk] = await Promise.all([
+  const [raw, redisOk, claudeQuota] = await Promise.all([
     runShell(`
       CPU=$(node -e 'const fs=require("fs");const r=()=>{const a=fs.readFileSync("/proc/stat","utf8").split("\\n")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)' 2>/dev/null || echo 0)
       CORES=$(nproc 2>/dev/null || echo 1)
@@ -466,6 +569,7 @@ async function buildLiveDashboardPayload() {
       printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM_INFO:-0|n/a}" "\${DISK_INFO:-0|n/a}" "\${UP:-n/a}" "\${PM2_OK:-n/a}" "\${H:-000}" "\${D:-000}" "\${W:-000}"
     `),
     checkRedis(),
+    fetchClaudePlanQuota(),
   ]);
 
   const p = raw.trim().split("|");
@@ -542,7 +646,7 @@ async function buildLiveDashboardPayload() {
       { name: `⚡ Процессор (${cores} цөм)`, value: `\`${makeBar(cpu)}\``, inline: true },
       { name: `🧠 Санах ой (RAM)`, value: `\`${makeBar(mem)}\`\n${memDetail}`, inline: true },
       { name: `💾 Диск`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true },
-      { name: "🤖 Claude CLI Ашиглалт (Monthly Plan)", value: formatClaudeUsageInline(claudeUsage), inline: false }
+      { name: "🤖 Claude CLI Ашиглалт (Monthly Plan)", value: formatClaudeQuotaInline(claudeQuota, claudeUsage), inline: false }
     )
     .setImage(darkChartUrl(chartCfg, 580, 210))
     .setFooter({ text: "Серверийн хамгаалагч • Нэг зурваст шууд шинэчлэгдэнэ" })
@@ -929,7 +1033,7 @@ client.on("messageCreate", async (message) => {
   }
 
   if (text === "!usage" || text === "!claude") {
-    const u = getClaudeUsageSummary();
+    const [quota, u] = await Promise.all([fetchClaudePlanQuota({ force: true }), Promise.resolve(getClaudeUsageSummary())]);
     const fmtDetail = (b) =>
       [
         `Хүсэлт: \`${b.reqs}\` (${b.sessions.size} session)`,
@@ -943,15 +1047,20 @@ client.on("messageCreate", async (message) => {
         .join("\n") || "Бүртгэлгүй";
     const embed = new EmbedBuilder()
       .setTitle(`🤖 Claude CLI Ашиглалт — ${os.hostname()}`)
-      .setDescription("Claude Monthly Plan (Pro/Max) — локал `.claude/projects` бүртгэлээс тооцов")
+      .setDescription(
+        quota?.plan
+          ? `Төлөвлөгөө: **Claude ${quota.plan.toUpperCase()}**`
+          : "Claude Monthly Plan (Pro/Max)"
+      )
       .setColor(0x38bdf8)
       .addFields(
-        { name: "⏱️ Сүүлийн 5 цаг", value: fmtDetail(u.h5), inline: true },
-        { name: "📅 Өнөөдөр", value: fmtDetail(u.today), inline: true },
-        { name: "🗓️ Энэ сар", value: fmtDetail(u.month), inline: true },
+        { name: "📊 Хязгаар (Session & Weekly)", value: formatClaudeQuotaInline(quota, u), inline: false },
+        { name: "⏱️ Сүүлийн 5 цаг (Локал)", value: fmtDetail(u.h5), inline: true },
+        { name: "📅 Өнөөдөр (Локал)", value: fmtDetail(u.today), inline: true },
+        { name: "🗓️ Энэ сар (Локал)", value: fmtDetail(u.month), inline: true },
         { name: "🧠 Загварын задаргаа (Энэ сар)", value: modelsStr, inline: false }
       )
-      .setFooter({ text: "Серверийн хамгаалагч • $0 локал тооцоолол" })
+      .setFooter({ text: "Серверийн хамгаалагч • Шууд квот + локал бүртгэл" })
       .setTimestamp();
     return message.channel.send({ embeds: [embed] }).catch((e) => console.error("Send error:", e.message));
   }
