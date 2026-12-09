@@ -429,19 +429,46 @@ if [[ ${#ISSUES[@]} -eq 0 ]]; then
         -d "$HB_PAYLOAD" >/dev/null || true
     fi
   fi
+  rm -f /tmp/claude-guardian-bug-* 2>/dev/null || true
   exit 0
 fi
 
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 ISSUE_SUMMARY=$(printf '%s; ' "${ISSUES[@]}")
 
-# Cooldown deduplication: 20 min (1200s) for normal alerts; CRITICAL outages always attempt recovery on each 5-min run
+# Cooldown deduplication + 5-strike 1-hour snooze for both normal alerts and criticals
 SKIP_DISCORD_ALERT=0
+SNOOZE_NOTE=""
 ALERT_HASH=$(printf '%s' "$ISSUE_SUMMARY" | md5sum | awk '{print $1}')
-COOLDOWN_FILE="/tmp/claude-guardian-alert-${ALERT_HASH}"
-if [[ -f "$COOLDOWN_FILE" ]]; then
-  LAST_TS=$(cat "$COOLDOWN_FILE" 2>/dev/null || echo "0")
-  NOW_TS=$(date +%s)
+BUG_STATE_FILE="/tmp/claude-guardian-bug-${ALERT_HASH}"
+NOW_TS=$(date +%s)
+BUG_COUNT=0
+LAST_TS=0
+SNOOZE_UNTIL=0
+
+if [[ -f "$BUG_STATE_FILE" ]]; then
+  IFS='|' read -r BUG_COUNT LAST_TS SNOOZE_UNTIL < "$BUG_STATE_FILE" || true
+  BUG_COUNT="${BUG_COUNT:-0}"
+  LAST_TS="${LAST_TS:-0}"
+  SNOOZE_UNTIL="${SNOOZE_UNTIL:-0}"
+  [[ "$BUG_COUNT" =~ ^[0-9]+$ ]] || BUG_COUNT=0
+  [[ "$LAST_TS" =~ ^[0-9]+$ ]] || LAST_TS=0
+  [[ "$SNOOZE_UNTIL" =~ ^[0-9]+$ ]] || SNOOZE_UNTIL=0
+fi
+
+# If currently snoozed for 1 hour, skip both Claude and Discord until snooze expires
+if (( SNOOZE_UNTIL > NOW_TS )); then
+  echo "[$TIMESTAMP] SNOOZED (until $(date -d "@$SNOOZE_UNTIL" '+%H:%M:%S' 2>/dev/null || echo "$SNOOZE_UNTIL")): $ISSUE_SUMMARY" >> "$LOG_FILE"
+  exit 0
+fi
+
+# If previous 1h snooze expired, reset counter
+if (( SNOOZE_UNTIL > 0 && NOW_TS >= SNOOZE_UNTIL )); then
+  BUG_COUNT=0
+  SNOOZE_UNTIL=0
+fi
+
+if (( LAST_TS > 0 )); then
   if [[ -z "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 1200 )); then
     exit 0
   fi
@@ -449,8 +476,14 @@ if [[ -f "$COOLDOWN_FILE" ]]; then
     SKIP_DISCORD_ALERT=1
   fi
 fi
+
 if [[ "$SKIP_DISCORD_ALERT" -eq 0 ]]; then
-  date +%s > "$COOLDOWN_FILE"
+  BUG_COUNT=$((BUG_COUNT + 1))
+  if (( BUG_COUNT >= 5 )); then
+    SNOOZE_UNTIL=$((NOW_TS + 3600))
+    SNOOZE_NOTE="⏸️ Ижил алдаа 5 удаа давтагдсан тул 1 цаг түр зогсоолоо (snoozed 1h)."
+  fi
+  echo "${BUG_COUNT}|${NOW_TS}|${SNOOZE_UNTIL}" > "$BUG_STATE_FILE"
 fi
 
 echo "[$TIMESTAMP] ANOMALY DETECTED: $ISSUE_SUMMARY" >> "$LOG_FILE"
@@ -529,6 +562,11 @@ if [[ -n "$CRITICAL_KIND" && -n "${DISCORD_CRITICAL_CHANNEL_ID:-}" ]]; then
 fi
 
 if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "$TARGET_CHANNEL_ID" ]]; then
+  DISCORD_SUMMARY="$ISSUE_SUMMARY"
+  if [[ -n "$SNOOZE_NOTE" ]]; then
+    DISCORD_SUMMARY="${ISSUE_SUMMARY}
+${SNOOZE_NOTE}"
+  fi
   PAYLOAD=$(node -e '
     const { execSync } = require("child_process");
     const host = process.argv[1];
@@ -647,7 +685,7 @@ if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "$TARGET_
         }]
       }));
     }
-  ' "$(hostname)" "$ISSUE_SUMMARY" "$AI_OUTPUT" "$CRITICAL_KIND" "${CRITICAL_PING:-@everyone}")
+  ' "$(hostname)" "$DISCORD_SUMMARY" "$AI_OUTPUT" "$CRITICAL_KIND" "${CRITICAL_PING:-@everyone}")
   RESP=$(curl -sS -w "\nHTTP_CODE:%{http_code}" -X POST "https://discord.com/api/v10/channels/${TARGET_CHANNEL_ID}/messages" \
     -H "Authorization: Bot ${DISCORD_BOT_TOKEN}" \
     -H "Content-Type: application/json" \
