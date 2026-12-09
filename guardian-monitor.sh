@@ -23,6 +23,8 @@ MAX_TURNS="${CLAUDE_MONITOR_MAX_TURNS:-15}"
 
 ISSUES=()
 SNAPSHOT=""
+CRITICAL_KIND=""
+CRITICAL_STATE_FILE="/tmp/claude-guardian-parkease-critical"
 
 # 1. Disk check (>= 85%)
 DISK_WARN=$(df -P / | awk 'NR==2 {gsub(/%/,"",$5); if ($5+0 >= 85) print $5"% used on "$6}')
@@ -77,6 +79,9 @@ if command -v pm2 >/dev/null 2>&1; then
     ISSUES+=("PM2: $PM2_BAD")
     SNAPSHOT+=$'\n=== PM2 ===\n'"$(pm2 list --no-color 2>/dev/null || true)"
     SNAPSHOT+=$'\n=== PM2 ERR LOGS (last 60 lines) ===\n'"$(pm2 logs --err --lines 60 --nostream --raw 2>/dev/null | tail -n 60 || true)"
+    if [[ -z "$CRITICAL_KIND" && "$PM2_BAD" =~ (stopped|errored) ]]; then
+      CRITICAL_KIND="PM2_DOWN"
+    fi
   fi
   # Check PM2 logs modified in last 6 minutes for DB disconnects / fatal errors
   PM2_LOG_HITS=$(find /root/.pm2/logs -type f -mmin -6 -name "*.log" 2>/dev/null | xargs -r tail -n 40 2>/dev/null | grep -E "\[DB:.*disconnected|MongoNetworkError|ECONNREFUSED|UnhandledRejection|FATAL|Cannot find module|SyntaxError" | tail -n 15 || true)
@@ -86,21 +91,64 @@ if command -v pm2 >/dev/null 2>&1; then
   fi
 fi
 
-# 3b. MongoDB & Redis health (if installed)
+# 3b. MongoDB & Redis health (systemd + live TCP/ping probes)
 for svc in mongod redis-server; do
   if systemctl list-unit-files "${svc}.service" 2>/dev/null | grep -q "${svc}"; then
     if ! systemctl is-active --quiet "$svc"; then
       ISSUES+=("SERVICE_DOWN: $svc is not active")
       SNAPSHOT+=$'\n=== '"$svc"$' STATUS ===\n'"$(systemctl status "$svc" --no-pager -n 15 2>&1 || true)"
+      if [[ -z "$CRITICAL_KIND" ]]; then
+        CRITICAL_KIND="SERVICE_DOWN"
+      fi
     fi
   fi
 done
 
-# 3c. ParkEase Backend & Database Health Probe (two distinct states: BACKEND_DOWN vs DB_DOWN)
+REDIS_HOST_CHK="${REDIS_HOST:-127.0.0.1}"
+REDIS_PORT_CHK="${REDIS_PORT:-6379}"
+REDIS_PING_ERR=$(node -e '
+  const net = require("net");
+  const s = net.connect({ host: process.argv[1], port: Number(process.argv[2]) });
+  s.setTimeout(3000);
+  s.on("connect", () => s.write("PING\r\n"));
+  s.on("data", (d) => { if (d.toString().includes("PONG")) { s.destroy(); process.exit(0); } });
+  s.on("timeout", () => { console.log("timeout"); s.destroy(); process.exit(1); });
+  s.on("error", (e) => { console.log(e.message); process.exit(1); });
+' "$REDIS_HOST_CHK" "$REDIS_PORT_CHK" 2>/dev/null || true)
+if [[ -n "$REDIS_PING_ERR" ]]; then
+  ISSUES+=("CRITICAL_REDIS_DOWN: Redis ${REDIS_HOST_CHK}:${REDIS_PORT_CHK} unreachable ($REDIS_PING_ERR)")
+  SNAPSHOT+=$'\n=== REDIS PING FAILED ===\n'"${REDIS_HOST_CHK}:${REDIS_PORT_CHK} -> $REDIS_PING_ERR"
+  if [[ -z "$CRITICAL_KIND" ]]; then
+    CRITICAL_KIND="REDIS_DOWN"
+  fi
+fi
+
+if [[ -n "${MONGO_NODES:-}" ]]; then
+  MONGO_NODE_ERRS=$(node -e '
+    const net = require("net");
+    const nodes = (process.argv[1] || "").split(",").map(s => s.trim()).filter(Boolean);
+    Promise.all(nodes.map(n => new Promise(res => {
+      const [host, port] = n.split(":");
+      const s = net.connect({ host, port: Number(port || 27017) });
+      s.setTimeout(3000);
+      s.on("connect", () => { s.destroy(); res(null); });
+      s.on("timeout", () => { s.destroy(); res(`${n}(timeout)`); });
+      s.on("error", (e) => res(`${n}(${e.message})`));
+    }))).then(r => { const bad = r.filter(Boolean); if (bad.length) console.log(bad.join(", ")); });
+  ' "$MONGO_NODES" 2>/dev/null || true)
+  if [[ -n "$MONGO_NODE_ERRS" ]]; then
+    ISSUES+=("CRITICAL_MONGO_NODE_DOWN: $MONGO_NODE_ERRS")
+    SNAPSHOT+=$'\n=== MONGO NODES UNREACHABLE ===\n'"$MONGO_NODE_ERRS"
+    if [[ -z "$CRITICAL_KIND" ]]; then
+      CRITICAL_KIND="MONGO_NODE_DOWN"
+    fi
+  fi
+fi
+
+# 3c. ParkEase Backend, Web & Database Health Probe
 PARKEASE_HEALTH_URL="${PARKEASE_HEALTH_URL:-http://127.0.0.1:8091/health}"
 PARKEASE_DB_URL="${PARKEASE_DB_URL:-http://127.0.0.1:8091/baazTuluv}"
-CRITICAL_KIND=""
-CRITICAL_STATE_FILE="/tmp/claude-guardian-parkease-critical"
+PARKEASE_WEB_URL="${PARKEASE_WEB_URL:-http://127.0.0.1:3011}"
 
 HEALTH_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "$PARKEASE_HEALTH_URL" 2>/dev/null; true)
 HEALTH_CODE="${HEALTH_CODE:-000}"
@@ -122,22 +170,47 @@ else
   fi
 fi
 
-# If previously critical and now BOTH backend & DB are 200, send recovery card
+WEB_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 4 "$PARKEASE_WEB_URL" 2>/dev/null; true)
+WEB_CODE="${WEB_CODE:-000}"
+if [[ "$WEB_CODE" == "000" || "$WEB_CODE" -ge 500 ]]; then
+  ISSUES+=("CRITICAL_WEB_DOWN: ParkEase Web unreachable or 5xx ($PARKEASE_WEB_URL -> HTTP $WEB_CODE)")
+  SNAPSHOT+=$'\n=== PARKEASE WEB DOWN ===\n'"HTTP $WEB_CODE from $PARKEASE_WEB_URL"
+  SNAPSHOT+=$'\n=== PARKEASEWEB PM2 LOGS (last 40) ===\n'"$(pm2 logs parkeaseweb --err --lines 40 --nostream --raw 2>/dev/null | tail -n 40 || true)"
+  if [[ -z "$CRITICAL_KIND" ]]; then
+    CRITICAL_KIND="WEB_DOWN"
+  fi
+fi
+
+# If previously critical and now ALL critical probes are healthy, send recovery card to critical channel
+CRITICAL_CHANNEL="${DISCORD_CRITICAL_CHANNEL_ID:-${DISCORD_ALERT_CHANNEL_ID:-}}"
 if [[ -z "$CRITICAL_KIND" && -f "$CRITICAL_STATE_FILE" ]]; then
-  PREV_KIND=$(cat "$CRITICAL_STATE_FILE" 2>/dev/null || echo "INCIDENT")
+  PREV_RAW=$(cat "$CRITICAL_STATE_FILE" 2>/dev/null || echo "INCIDENT|0")
+  PREV_KIND="${PREV_RAW%%|*}"
+  PREV_TS="${PREV_RAW#*|}"
   rm -f "$CRITICAL_STATE_FILE"
-  if [[ -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCORD_ALERT_CHANNEL_ID:-}" ]]; then
+  DOWNTIME_TEXT="unknown"
+  if [[ "$PREV_TS" =~ ^[0-9]+$ && "$PREV_TS" -gt 0 ]]; then
+    DIFF=$(( $(date +%s) - PREV_TS ))
+    if (( DIFF >= 3600 )); then
+      DOWNTIME_TEXT="$((DIFF/3600))h $(((DIFF%3600)/60))m $((DIFF%60))s"
+    elif (( DIFF >= 60 )); then
+      DOWNTIME_TEXT="$((DIFF/60))m $((DIFF%60))s"
+    else
+      DOWNTIME_TEXT="${DIFF}s"
+    fi
+  fi
+  if [[ -n "${DISCORD_BOT_TOKEN:-}" && -n "$CRITICAL_CHANNEL" ]]; then
     REC_PAYLOAD=$(node -e '
       console.log(JSON.stringify({
         embeds: [{
           title: `🟢 RECOVERED — ParkEase (${process.argv[1]})`,
-          description: `**${process.argv[2]}** has recovered.\n- \`/health\`: **200 OK**\n- \`/baazTuluv\`: **200 OK (DB Connected)**`,
+          description: `**${process.argv[2]}** has recovered.\n- **Downtime:** \`${process.argv[3]}\`\n- \`/health\`: **200 OK**\n- \`/baazTuluv\`: **200 OK (DB Connected)**`,
           color: 2278750,
           timestamp: new Date().toISOString()
         }]
       }));
-    ' "$(hostname)" "$PREV_KIND")
-    curl -sS -X POST "https://discord.com/api/v10/channels/${DISCORD_ALERT_CHANNEL_ID}/messages" \
+    ' "$(hostname)" "$PREV_KIND" "$DOWNTIME_TEXT")
+    curl -sS -X POST "https://discord.com/api/v10/channels/${CRITICAL_CHANNEL}/messages" \
       -H "Authorization: Bot ${DISCORD_BOT_TOKEN}" \
       -H "Content-Type: application/json" \
       -d "$REC_PAYLOAD" >/dev/null || true
@@ -145,7 +218,15 @@ if [[ -z "$CRITICAL_KIND" && -f "$CRITICAL_STATE_FILE" ]]; then
 fi
 
 if [[ -n "$CRITICAL_KIND" ]]; then
-  echo "$CRITICAL_KIND" > "$CRITICAL_STATE_FILE"
+  if [[ -f "$CRITICAL_STATE_FILE" ]]; then
+    EXISTING_TS=$(cut -d'|' -f2 "$CRITICAL_STATE_FILE" 2>/dev/null || echo "")
+  else
+    EXISTING_TS=""
+  fi
+  if [[ ! "$EXISTING_TS" =~ ^[0-9]+$ ]]; then
+    EXISTING_TS=$(date +%s)
+  fi
+  echo "${CRITICAL_KIND}|${EXISTING_TS}" > "$CRITICAL_STATE_FILE"
 fi
 
 # 4. Nginx error spike / config check / dead proxy_pass upstreams
@@ -177,6 +258,9 @@ if command -v nginx >/dev/null 2>&1; then
   if [[ -n "$DEAD_PORTS" ]]; then
     ISSUES+=("NGINX_DEAD_UPSTREAM: ports not listening ($DEAD_PORTS)")
     SNAPSHOT+=$'\n=== NGINX DEAD PORTS ===\n'"$DEAD_PORTS"
+    if [[ -z "$CRITICAL_KIND" ]]; then
+      CRITICAL_KIND="NGINX_DEAD"
+    fi
   fi
 fi
 
@@ -261,8 +345,44 @@ if command -v certbot >/dev/null 2>&1; then
   fi
 fi
 
-# Exit silently with $0 AI cost if server is healthy
+# Exit silently with $0 AI cost if server is healthy (optionally send 1x/day heartbeat)
 if [[ ${#ISSUES[@]} -eq 0 ]]; then
+  HB_HOUR="${DAILY_HEARTBEAT_HOUR:-}"
+  if [[ -n "$HB_HOUR" && "$(date +%H)" == "$HB_HOUR" && -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCORD_ALERT_CHANNEL_ID:-}" ]]; then
+    HB_FILE="/tmp/claude-guardian-heartbeat-$(date +%Y-%m-%d)"
+    if [[ ! -f "$HB_FILE" ]]; then
+      touch "$HB_FILE"
+      HB_PAYLOAD=$(node -e '
+        const { execSync } = require("child_process");
+        const host = process.argv[1];
+        let disk = "n/a", mem = "n/a", up = "n/a", pm2 = "n/a";
+        try {
+          disk = execSync("df -h / | awk '\''NR==2{print $5\" (\"$4\" free)\"}'\''").toString().trim();
+          mem = execSync("free -m | awk '\''NR==2{printf \"%.0f%% (%d/%d MB)\", ($3/$2)*100, $3, $2}'\''").toString().trim();
+          up = execSync("uptime -p 2>/dev/null || uptime").toString().trim();
+          pm2 = execSync("pm2 jlist 2>/dev/null | node -e '\''let d=\"\";process.stdin.on(\"data\",c=>d+=c);process.stdin.on(\"end\",()=>{try{const l=JSON.parse(d||\"[]\").filter(p=>p.name!==\"claude-guardian-monitor\");console.log(l.filter(p=>p.pm2_env?.status===\"online\").length+\"/\"+l.length+\" online\")}catch{console.log(\"n/a\")}})'\''").toString().trim();
+        } catch {}
+        console.log(JSON.stringify({
+          embeds: [{
+            title: `💚 Daily Guardian Heartbeat — ${host}`,
+            description: "All automated checks passed ($0 AI cost).",
+            color: 2278750,
+            fields: [
+              { name: "PM2", value: pm2, inline: true },
+              { name: "RAM", value: mem, inline: true },
+              { name: "Disk /", value: disk, inline: true },
+              { name: "Uptime", value: up, inline: false }
+            ],
+            timestamp: new Date().toISOString()
+          }]
+        }));
+      ' "$(hostname)")
+      curl -sS -X POST "https://discord.com/api/v10/channels/${DISCORD_ALERT_CHANNEL_ID}/messages" \
+        -H "Authorization: Bot ${DISCORD_BOT_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d "$HB_PAYLOAD" >/dev/null || true
+    fi
+  fi
   exit 0
 fi
 
@@ -339,8 +459,15 @@ echo "[$TIMESTAMP] CLAUDE RESPONSE:" >> "$LOG_FILE"
 echo "$AI_OUTPUT" >> "$LOG_FILE"
 echo "----------------------------------------" >> "$LOG_FILE"
 
-# Send Rich Embed + Graph Alert to Discord if configured (distinct style for CRITICAL incidents)
-if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCORD_ALERT_CHANNEL_ID:-}" ]]; then
+# Send Rich Embed + Graph Alert to Discord:
+# Critical outages -> DISCORD_CRITICAL_CHANNEL_ID (fallback DISCORD_ALERT_CHANNEL_ID)
+# Routine warnings -> DISCORD_ALERT_CHANNEL_ID
+TARGET_CHANNEL_ID="${DISCORD_ALERT_CHANNEL_ID:-}"
+if [[ -n "$CRITICAL_KIND" && -n "${DISCORD_CRITICAL_CHANNEL_ID:-}" ]]; then
+  TARGET_CHANNEL_ID="${DISCORD_CRITICAL_CHANNEL_ID}"
+fi
+
+if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "$TARGET_CHANNEL_ID" ]]; then
   PAYLOAD=$(node -e '
     const { execSync } = require("child_process");
     const host = process.argv[1];
@@ -365,11 +492,19 @@ if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCOR
     const chartUrl = "https://quickchart.io/chart?w=500&h=240&bkg=white&c=" + encodeURIComponent(JSON.stringify(chartCfg));
 
     if (criticalKind) {
-      const title = criticalKind === "DB_DOWN"
-        ? `🗄️💥 CRITICAL: PARKEASE DATABASE DOWN — ${host}`
-        : `🔴💥 CRITICAL: PARKEASE BACKEND DOWN — ${host}`;
+      const titles = {
+        DB_DOWN: `🗄️💥 CRITICAL: PARKEASE DATABASE DOWN — ${host}`,
+        BACKEND_DOWN: `🔴💥 CRITICAL: PARKEASE BACKEND DOWN — ${host}`,
+        WEB_DOWN: `🌐💥 CRITICAL: PARKEASE WEB DOWN — ${host}`,
+        REDIS_DOWN: `⚡💥 CRITICAL: REDIS DOWN — ${host}`,
+        MONGO_NODE_DOWN: `🗄️💥 CRITICAL: MONGO NODE UNREACHABLE — ${host}`,
+        SERVICE_DOWN: `🛑💥 CRITICAL: SYSTEM SERVICE DOWN — ${host}`,
+        PM2_DOWN: `🛑💥 CRITICAL: PM2 PROCESS DOWN — ${host}`,
+        NGINX_DEAD: `🌐💥 CRITICAL: NGINX DEAD UPSTREAM — ${host}`
+      };
+      const title = titles[criticalKind] || `🔴💥 CRITICAL: ${criticalKind} — ${host}`;
       console.log(JSON.stringify({
-        content: `${ping} **CRITICAL PARKEASE INCIDENT (${criticalKind})**`,
+        content: `${ping} **CRITICAL INCIDENT (${criticalKind})**`,
         embeds: [{
           title,
           description: "⚠️ **High-priority production outage detected.** Autonomous diagnosis & repair attempted:",
@@ -381,6 +516,13 @@ if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCOR
           image: { url: chartUrl },
           footer: { text: "ParkEase Critical Watch • Non-stop Auto-Recovery" },
           timestamp: new Date().toISOString()
+        }],
+        components: [{
+          type: 1,
+          components: [
+            { type: 2, style: 2, label: "Host Status", emoji: { name: "📊" }, custom_id: "critical_check_status" },
+            { type: 2, style: 1, label: "DB & ParkEase", emoji: { name: "🗄️" }, custom_id: "critical_check_db" }
+          ]
         }]
       }));
     } else {
@@ -398,14 +540,14 @@ if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "${DISCOR
       }));
     }
   ' "$(hostname)" "$ISSUE_SUMMARY" "$AI_OUTPUT" "$CRITICAL_KIND" "${CRITICAL_PING:-@everyone}")
-  RESP=$(curl -sS -w "\nHTTP_CODE:%{http_code}" -X POST "https://discord.com/api/v10/channels/${DISCORD_ALERT_CHANNEL_ID}/messages" \
+  RESP=$(curl -sS -w "\nHTTP_CODE:%{http_code}" -X POST "https://discord.com/api/v10/channels/${TARGET_CHANNEL_ID}/messages" \
     -H "Authorization: Bot ${DISCORD_BOT_TOKEN}" \
     -H "Content-Type: application/json" \
     -d "$PAYLOAD" 2>&1 || true)
   HTTP_CODE=$(printf '%s' "$RESP" | awk -F: '/HTTP_CODE:/{print $2}')
   if [[ "$HTTP_CODE" != "200" && "$HTTP_CODE" != "201" ]]; then
-    echo "[$TIMESTAMP] DISCORD ALERT FAILED ($HTTP_CODE): $RESP" >> "$LOG_FILE"
+    echo "[$TIMESTAMP] DISCORD ALERT FAILED ($HTTP_CODE, ch=$TARGET_CHANNEL_ID): $RESP" >> "$LOG_FILE"
   else
-    echo "[$TIMESTAMP] DISCORD ALERT SENT OK ($HTTP_CODE)" >> "$LOG_FILE"
+    echo "[$TIMESTAMP] DISCORD ALERT SENT OK ($HTTP_CODE, ch=$TARGET_CHANNEL_ID, critical=${CRITICAL_KIND:-none})" >> "$LOG_FILE"
   fi
 fi

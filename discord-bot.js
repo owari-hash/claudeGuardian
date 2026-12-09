@@ -398,6 +398,16 @@ client.on("interactionCreate", async (interaction) => {
     const payload = await buildStatusPayload();
     return interaction.editReply(payload).catch(() => {});
   }
+  if (interaction.customId === "critical_check_db") {
+    await interaction.deferReply({ ephemeral: true }).catch(() => {});
+    const payload = await buildDbPayload();
+    return interaction.editReply(payload).catch(() => {});
+  }
+  if (interaction.customId === "critical_check_status") {
+    await interaction.deferReply({ ephemeral: true }).catch(() => {});
+    const payload = await buildStatusPayload();
+    return interaction.editReply(payload).catch(() => {});
+  }
 });
 
 client.on("messageCreate", async (message) => {

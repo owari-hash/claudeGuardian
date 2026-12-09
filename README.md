@@ -4,7 +4,7 @@
 
 ## Features
 - **Zero-cost pre-checks every 5 minutes:** Disk, RAM, PM2 status/crash loops, Nginx config/errors, SSH brute-force IPs. Only calls Claude when an anomaly is detected.
-- **Autonomous healing (`MODE=monitor`):** Restarts crashed PM2 apps, bans brute-force IPs (respecting `whitelist.ips`), cleans old logs if disk >= 85%, and sends alerts to Discord `#server-alerts`.
+- **Autonomous healing (`MODE=monitor`):** Restarts crashed PM2 apps, bans brute-force IPs (respecting `whitelist.ips`), cleans old logs if disk >= 85%, sends warnings to `#server-alerts`, and routes critical outages + recovery cards to `#server-critical`.
 - **Admin remote control (`MODE=command`):** Message `#server-control` from your verified Discord user ID to run `git pull && build && pm2 reload`, update Nginx + SSL (`nginx -t` + auto-rollback), create new projects, inspect errors, or `reboot`.
 - **Built-in free commands:** `!status`, `!logs`, `!help` ($0 AI cost).
 
@@ -22,6 +22,7 @@
    - Right-click your own username → **Copy User ID** (`ALLOWED_DISCORD_USER_ID`)
    - Create `#server-control` → right-click → **Copy Channel ID** (`DISCORD_CONTROL_CHANNEL_ID`)
    - Create `#server-alerts` → right-click → **Copy Channel ID** (`DISCORD_ALERT_CHANNEL_ID`)
+   - Create `#server-critical` → right-click → **Copy Channel ID** (`DISCORD_CRITICAL_CHANNEL_ID`)
 
 ---
 
@@ -40,7 +41,7 @@ sudo bash install.sh
 ---
 
 ## Step 3: Configure & Start
-1. Edit `/etc/claude-guardian/env` with your `ANTHROPIC_API_KEY`, `DISCORD_BOT_TOKEN`, `ALLOWED_DISCORD_USER_ID`, `DISCORD_CONTROL_CHANNEL_ID`, and `DISCORD_ALERT_CHANNEL_ID`:
+1. Edit `/etc/claude-guardian/env` with your `ANTHROPIC_API_KEY`, `DISCORD_BOT_TOKEN`, `ALLOWED_DISCORD_USER_ID`, `DISCORD_CONTROL_CHANNEL_ID`, `DISCORD_ALERT_CHANNEL_ID`, and `DISCORD_CRITICAL_CHANNEL_ID`:
    ```bash
    sudo nano /etc/claude-guardian/env
    ```
