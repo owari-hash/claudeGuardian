@@ -12,6 +12,7 @@ const {
 const { exec, spawn } = require("child_process");
 const fs = require("fs");
 const os = require("os");
+const path = require("path");
 
 const BOT_TOKEN = process.env.DISCORD_BOT_TOKEN;
 const ALLOWED_USER_IDS = (process.env.ALLOWED_DISCORD_USER_ID || "")
@@ -46,6 +47,155 @@ const makeBar = (pct) => {
 const darkChartUrl = (chartCfg, w = 620, h = 260) =>
   `https://quickchart.io/chart?w=${w}&h=${h}&bkg=${encodeURIComponent("#2b2d31")}&c=` +
   encodeURIComponent(JSON.stringify(chartCfg));
+
+function fmtTokens(n) {
+  const v = Number(n) || 0;
+  if (v >= 1_000_000) return `${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `${(v / 1_000).toFixed(1)}K`;
+  return String(v);
+}
+
+function shortModelName(model) {
+  const m = String(model || "").toLowerCase();
+  if (m.includes("opus")) return "opus";
+  if (m.includes("sonnet")) return "sonnet";
+  if (m.includes("haiku")) return "haiku";
+  return m || "unknown";
+}
+
+function getClaudeUsageSummary() {
+  const now = Date.now();
+  const h5Cutoff = now - 5 * 3600 * 1000;
+  const d = new Date(now);
+  const todayCutoff = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const monthCutoff = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+
+  const roots = Array.from(
+    new Set([
+      "/home/claude-guard/.claude/projects",
+      path.join(os.homedir(), ".claude", "projects"),
+    ])
+  );
+
+  const msgMap = new Map();
+  const walk = (dir) => {
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const ent of entries) {
+      const full = path.join(dir, ent.name);
+      if (ent.isDirectory()) {
+        walk(full);
+      } else if (ent.isFile() && ent.name.endsWith(".jsonl")) {
+        let st;
+        try {
+          st = fs.statSync(full);
+        } catch {
+          continue;
+        }
+        if (st.mtimeMs < monthCutoff) continue;
+        let content;
+        try {
+          content = fs.readFileSync(full, "utf8");
+        } catch {
+          continue;
+        }
+        for (const line of content.split(/\r?\n/)) {
+          if (!line || !line.includes('"usage"')) continue;
+          let obj;
+          try {
+            obj = JSON.parse(line);
+          } catch {
+            continue;
+          }
+          const usage = obj?.message?.usage;
+          if (!usage || obj?.type !== "assistant") continue;
+          const ts = Date.parse(obj.timestamp || "");
+          if (!Number.isFinite(ts) || ts < monthCutoff) continue;
+          const key = obj.message?.id || obj.uuid || `${ts}:${obj.sessionId || ""}`;
+          const prev = msgMap.get(key);
+          const input = Number(usage.input_tokens) || 0;
+          const output = Number(usage.output_tokens) || 0;
+          const cacheCreate = Number(usage.cache_creation_input_tokens) || 0;
+          const cacheRead = Number(usage.cache_read_input_tokens) || 0;
+          const total = input + output + cacheCreate + cacheRead;
+          if (!prev || total >= prev.total) {
+            msgMap.set(key, {
+              ts,
+              sessionId: obj.sessionId || full,
+              model: shortModelName(obj.message?.model),
+              input,
+              output,
+              cacheCreate,
+              cacheRead,
+              total,
+            });
+          }
+        }
+      }
+    }
+  };
+
+  for (const r of roots) walk(r);
+
+  const mkBucket = () => ({
+    reqs: 0,
+    input: 0,
+    output: 0,
+    cacheCreate: 0,
+    cacheRead: 0,
+    sessions: new Set(),
+    models: {},
+  });
+  const h5 = mkBucket();
+  const today = mkBucket();
+  const month = mkBucket();
+  let lastUsedTs = 0;
+
+  const add = (b, rec) => {
+    b.reqs += 1;
+    b.input += rec.input;
+    b.output += rec.output;
+    b.cacheCreate += rec.cacheCreate;
+    b.cacheRead += rec.cacheRead;
+    b.sessions.add(rec.sessionId);
+    b.models[rec.model] = (b.models[rec.model] || 0) + 1;
+  };
+
+  for (const rec of msgMap.values()) {
+    if (rec.ts > lastUsedTs) lastUsedTs = rec.ts;
+    add(month, rec);
+    if (rec.ts >= todayCutoff) add(today, rec);
+    if (rec.ts >= h5Cutoff) add(h5, rec);
+  }
+
+  return { h5, today, month, lastUsedTs };
+}
+
+function formatClaudeUsageInline(u) {
+  if (!u || u.month.reqs === 0) {
+    return "Одоогоор ашиглалт бүртгэгдээгүй байна (`Monthly Plan`)";
+  }
+  const fmtBucket = (b) => {
+    const io = b.input + b.output;
+    const cache = b.cacheRead + b.cacheCreate;
+    return `\`${b.reqs}\` удаа • IO \`${fmtTokens(io)}\` (Cache \`${fmtTokens(cache)}\`)`;
+  };
+  const modelsStr = Object.entries(u.month.models)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, v]) => `${k}:${v}`)
+    .join(", ");
+  const lastStr = u.lastUsedTs ? `<t:${Math.floor(u.lastUsedTs / 1000)}:R>` : "n/a";
+  return [
+    `⏱️ **5ц цонх:** ${fmtBucket(u.h5)}`,
+    `📅 **Өнөөдөр:** ${fmtBucket(u.today)}`,
+    `🗓️ **Энэ сар:** ${fmtBucket(u.month)}`,
+    `🧠 **Загвар:** \`${modelsStr || "n/a"}\` • Сүүлд: ${lastStr}`,
+  ].join("\n");
+}
 
 async function buildStatusPayload() {
   const raw = await runShell(`
@@ -374,6 +524,7 @@ async function buildLiveDashboardPayload() {
     },
   };
 
+  const claudeUsage = getClaudeUsageSummary();
   const mins = Math.round(DASHBOARD_REFRESH_SEC / 60);
   const embed = new EmbedBuilder()
     .setTitle(`📡 Шууд Хяналтын Самбар — ${os.hostname()}`)
@@ -388,7 +539,8 @@ async function buildLiveDashboardPayload() {
       { name: "🔄 Автомат шинэчлэлт", value: `${mins} минут тутамд`, inline: true },
       { name: `⚡ Процессор (${cores} цөм)`, value: `\`${makeBar(cpu)}\``, inline: true },
       { name: `🧠 Санах ой (RAM)`, value: `\`${makeBar(mem)}\`\n${memDetail}`, inline: true },
-      { name: `💾 Диск`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true }
+      { name: `💾 Диск`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true },
+      { name: "🤖 Claude CLI Ашиглалт (Monthly Plan)", value: formatClaudeUsageInline(claudeUsage), inline: false }
     )
     .setImage(darkChartUrl(chartCfg, 580, 210))
     .setFooter({ text: "Серверийн хамгаалагч • Нэг зурваст шууд шинэчлэгдэнэ" })
@@ -689,6 +841,7 @@ client.on("messageCreate", async (message) => {
         "- `!pause 15m` — Засвар/шинэчлэлтийн үед анхааруулга түр зогсоох (жишээ: `15m`, `1h`)",
         "- `!resume` — Түр зогсоосон хяналтыг буцааж асаах",
         "- `!logs` — Хамгаалагчийн сүүлийн 30 мөр лог харах — \$0",
+        "- `!usage` — Claude CLI ашиглалт (5ц / өнөөдөр / энэ сар) — \$0",
         "- `!dashboard` — Пин хийсэн шууд хяналтын самбарыг шинэчлэх — $0",
         "- `!update` — Хамгаалагчийг өөрийг нь шинэчлэх — $0",
         "- Энгийн текстээр бичвэл AI инженер өөрөө шалгаж засна.",
@@ -771,6 +924,34 @@ client.on("messageCreate", async (message) => {
     } catch (e) {
       return safeReply(`❌ Тайлан уншихад алдаа гарлаа: ${e.message}`);
     }
+  }
+
+  if (text === "!usage" || text === "!claude") {
+    const u = getClaudeUsageSummary();
+    const fmtDetail = (b) =>
+      [
+        `Хүсэлт: \`${b.reqs}\` (${b.sessions.size} session)`,
+        `In/Out: \`${fmtTokens(b.input)}\` / \`${fmtTokens(b.output)}\``,
+        `Cache R/W: \`${fmtTokens(b.cacheRead)}\` / \`${fmtTokens(b.cacheCreate)}\``,
+      ].join("\n");
+    const modelsStr =
+      Object.entries(u.month.models)
+        .sort((a, b) => b[1] - a[1])
+        .map(([k, v]) => `• **${k}**: \`${v}\` удаа`)
+        .join("\n") || "Бүртгэлгүй";
+    const embed = new EmbedBuilder()
+      .setTitle(`🤖 Claude CLI Ашиглалт — ${os.hostname()}`)
+      .setDescription("Claude Monthly Plan (Pro/Max) — локал `.claude/projects` бүртгэлээс тооцов")
+      .setColor(0x38bdf8)
+      .addFields(
+        { name: "⏱️ Сүүлийн 5 цаг", value: fmtDetail(u.h5), inline: true },
+        { name: "📅 Өнөөдөр", value: fmtDetail(u.today), inline: true },
+        { name: "🗓️ Энэ сар", value: fmtDetail(u.month), inline: true },
+        { name: "🧠 Загварын задаргаа (Энэ сар)", value: modelsStr, inline: false }
+      )
+      .setFooter({ text: "Серверийн хамгаалагч • $0 локал тооцоолол" })
+      .setTimestamp();
+    return message.channel.send({ embeds: [embed] }).catch((e) => console.error("Send error:", e.message));
   }
 
   if (text === "!dashboard") {
