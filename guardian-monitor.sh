@@ -485,16 +485,31 @@ $ISSUE_SUMMARY
 System snapshot:
 $SNAPSHOT"
 
+# Use Claude CLI monthly subscription (claude auth login or CLAUDE_CODE_OAUTH_TOKEN), never API key billing
+unset ANTHROPIC_API_KEY
+
 if [[ $EUID -eq 0 ]]; then
-  AI_OUTPUT=$(cd /opt/claude-guardian && ANTHROPIC_API_KEY="${ANTHROPIC_API_KEY:-}" MONGO_URI="${MONGO_URI:-}" runuser -u claude-guard -w ANTHROPIC_API_KEY,MONGO_URI -- env \
-    "HOME=/home/claude-guard" \
-    claude -p "$PROMPT" \
-    --system-prompt "$SYS_PROMPT" \
-    --model "$RUN_MODEL" \
-    --max-turns "$RUN_TURNS" \
-    --dangerously-skip-permissions < /dev/null 2>&1 || true)
+  if [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+    AI_OUTPUT=$(cd /opt/claude-guardian && CLAUDE_CODE_OAUTH_TOKEN="${CLAUDE_CODE_OAUTH_TOKEN}" MONGO_URI="${MONGO_URI:-}" runuser -u claude-guard -w CLAUDE_CODE_OAUTH_TOKEN,MONGO_URI -- env \
+      -u ANTHROPIC_API_KEY \
+      "HOME=/home/claude-guard" \
+      claude -p "$PROMPT" \
+      --system-prompt "$SYS_PROMPT" \
+      --model "$RUN_MODEL" \
+      --max-turns "$RUN_TURNS" \
+      --dangerously-skip-permissions < /dev/null 2>&1 || true)
+  else
+    AI_OUTPUT=$(cd /opt/claude-guardian && MONGO_URI="${MONGO_URI:-}" runuser -u claude-guard -w MONGO_URI -- env \
+      -u ANTHROPIC_API_KEY \
+      "HOME=/home/claude-guard" \
+      claude -p "$PROMPT" \
+      --system-prompt "$SYS_PROMPT" \
+      --model "$RUN_MODEL" \
+      --max-turns "$RUN_TURNS" \
+      --dangerously-skip-permissions < /dev/null 2>&1 || true)
+  fi
 else
-  AI_OUTPUT=$(claude -p "$PROMPT" \
+  AI_OUTPUT=$(env -u ANTHROPIC_API_KEY claude -p "$PROMPT" \
     --system-prompt "$SYS_PROMPT" \
     --model "$RUN_MODEL" \
     --max-turns "$RUN_TURNS" \

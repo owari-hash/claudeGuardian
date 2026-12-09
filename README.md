@@ -42,15 +42,21 @@ sudo bash install.sh
 ---
 
 ## Step 3: Configure & Start
-1. Edit `/etc/claude-guardian/env` with your `ANTHROPIC_API_KEY`, `DISCORD_BOT_TOKEN`, `ALLOWED_DISCORD_USER_ID`, `DISCORD_CONTROL_CHANNEL_ID`, `DISCORD_ALERT_CHANNEL_ID`, and `DISCORD_CRITICAL_CHANNEL_ID`:
+1. Sign in Claude CLI with your monthly plan (Pro/Max) as the `claude-guard` user:
+   ```bash
+   sudo -u claude-guard -H claude auth login
+   sudo -u claude-guard -H claude auth status
+   ```
+   *(Or run `claude setup-token` on a machine with a browser and put `CLAUDE_CODE_OAUTH_TOKEN=...` in `/etc/claude-guardian/env`.)*
+2. Edit `/etc/claude-guardian/env` with your `DISCORD_BOT_TOKEN`, `ALLOWED_DISCORD_USER_ID`, `DISCORD_CONTROL_CHANNEL_ID`, `DISCORD_ALERT_CHANNEL_ID`, and `DISCORD_CRITICAL_CHANNEL_ID` (make sure `ANTHROPIC_API_KEY` is removed/not set):
    ```bash
    sudo nano /etc/claude-guardian/env
    ```
-2. Add your home/office static IP (and any admin/Cloudflare IPs you never want banned) to `/etc/claude-guardian/whitelist.ips`:
+3. Add your home/office static IP (and any admin/Cloudflare IPs you never want banned) to `/etc/claude-guardian/whitelist.ips`:
    ```bash
    sudo nano /etc/claude-guardian/whitelist.ips
    ```
-3. Start the Discord bot & 5-minute monitor with PM2:
+4. Start the Discord bot & 5-minute monitor with PM2:
    ```bash
    pm2 start /opt/claude-guardian/ecosystem.config.js
    pm2 save
@@ -58,6 +64,6 @@ sudo bash install.sh
    pm2 logs claude-guardian-bot
    ```
 
-4. Test in Discord `#server-control`:
+5. Test in Discord `#server-control`:
    - Type `!status` (instant, $0)
    - Type `check pm2 status and nginx -t`

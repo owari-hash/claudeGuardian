@@ -492,6 +492,22 @@ ${userInstruction}`;
       "--dangerously-skip-permissions",
     ];
 
+    const childEnv = {
+      ...process.env,
+      MONGO_URI: (process.env.MONGO_URI || "").trim(),
+    };
+    // Ensure Claude CLI uses the monthly subscription (OAuth / claude auth login)
+    // instead of API-key billing or failing on an empty ANTHROPIC_API_KEY.
+    delete childEnv.ANTHROPIC_API_KEY;
+    const oauthToken = (process.env.CLAUDE_CODE_OAUTH_TOKEN || "").trim();
+    if (oauthToken) {
+      childEnv.CLAUDE_CODE_OAUTH_TOKEN = oauthToken;
+    } else {
+      delete childEnv.CLAUDE_CODE_OAUTH_TOKEN;
+    }
+
+    const passEnvVars = oauthToken ? "CLAUDE_CODE_OAUTH_TOKEN,MONGO_URI" : "MONGO_URI";
+
     const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
     const cmd = isRoot ? "runuser" : "claude";
     const args = isRoot
@@ -499,9 +515,11 @@ ${userInstruction}`;
           "-u",
           "claude-guard",
           "-w",
-          "ANTHROPIC_API_KEY,MONGO_URI",
+          passEnvVars,
           "--",
           "env",
+          "-u",
+          "ANTHROPIC_API_KEY",
           "HOME=/home/claude-guard",
           "claude",
           ...claudeArgs,
@@ -510,11 +528,7 @@ ${userInstruction}`;
 
     const child = spawn(cmd, args, {
       cwd: "/opt/claude-guardian",
-      env: {
-        ...process.env,
-        ANTHROPIC_API_KEY: (process.env.ANTHROPIC_API_KEY || "").trim(),
-        MONGO_URI: (process.env.MONGO_URI || "").trim(),
-      },
+      env: childEnv,
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
