@@ -67,7 +67,7 @@ async function buildStatusPayload() {
   const chartCfg = {
     type: "bar",
     data: {
-      labels: [`CPU (${cores}c)`, `RAM (${memDetail})`, `Disk (${disk}%)`],
+      labels: [`Процессор (${cores}c)`, `Санах ой (${memDetail})`, `Диск (${disk}%)`],
       datasets: [
         {
           label: os.hostname(),
@@ -86,21 +86,24 @@ async function buildStatusPayload() {
   };
 
   const embed = new EmbedBuilder()
-    .setTitle(`📊 Server Status — ${os.hostname()}`)
-    .setDescription(`**PM2:** \`${pm2Ok} online\`  •  **Uptime:** \`${up}\``)
+    .setTitle(`📊 Серверийн ерөнхий төлөв — ${os.hostname()}`)
+    .setDescription(
+      `${cpu > 85 || disk > 85 ? "🟠 **Ачаалал өндөр байна — анхаарна уу**" : "🟢 **Сервер хэвийн ажиллаж байна**"}\n` +
+        `⚙️ **Ажиллаж буй програм (PM2):** \`${pm2Ok} хэвийн\`  •  ⏱️ **Ажилласан хугацаа:** \`${up}\``
+    )
     .setColor(cpu > 85 || disk > 85 ? 0xef4444 : 0x22c55e)
     .addFields(
-      { name: `⚡ CPU (${cores} cores)`, value: `\`${makeBar(cpu)}\``, inline: true },
-      { name: `🧠 RAM`, value: `\`${makeBar(mem)}\`\n${memDetail}`, inline: true },
-      { name: `💾 Storage (/)`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true }
+      { name: `⚡ Процессор (${cores} цөм)`, value: `\`${makeBar(cpu)}\``, inline: true },
+      { name: `🧠 Санах ой (RAM)`, value: `\`${makeBar(mem)}\`\n${memDetail}`, inline: true },
+      { name: `💾 Диск (Хадгалах зай)`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true }
     )
     .setImage(darkChartUrl(chartCfg, 540, 220))
-    .setFooter({ text: "Server Guardian • Live Host Metrics" })
+    .setFooter({ text: "Серверийн хамгаалагч • Шууд хяналт" })
     .setTimestamp();
 
   const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("refresh_status").setLabel("Refresh").setEmoji("🔄").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId("refresh_db").setLabel("DB & ParkEase").setEmoji("🗄️").setStyle(ButtonStyle.Primary)
+    new ButtonBuilder().setCustomId("refresh_status").setLabel("Шинэчлэх").setEmoji("🔄").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("refresh_db").setLabel("Систем ба Бааз").setEmoji("🗄️").setStyle(ButtonStyle.Primary)
   );
   return { embeds: [embed], components: [row] };
 }
@@ -180,52 +183,60 @@ async function buildDbPayload() {
 
   const [hCode = "000", dCode = "000"] = out.trim().split("|");
   const onlineTcp = tcpList.filter((n) => n.ok).length;
-  let stateLabel = "🟢 ALL SYSTEMS OPERATIONAL";
+  let stateLabel = "🟢 БҮХ СИСТЕМ ХЭВИЙН АЖИЛЛАЖ БАЙНА";
+  let stateDesc = "Үндсэн сервер болон өгөгдлийн сан ямар ч сааталгүй ажиллаж байна.";
   let color = 0x22c55e;
   if (hCode !== "200") {
-    stateLabel = "🔴 BACKEND DOWN — cannot query DB";
+    stateLabel = "🔴 ҮНДСЭН СЕРВЕР ЗОГССОН БАЙНА";
+    stateDesc = "Системийн үндсэн програм хариу өгөхгүй байгаа тул хэрэглэгчид орох боломжгүй.";
     color = 0x990000;
   } else if (dCode !== "200") {
-    stateLabel = "🗄️ DATABASE DOWN — backend is UP";
+    stateLabel = "🗄️ ӨГӨГДЛИЙН САН (БААЗ) ТАСАРСАН";
+    stateDesc = "Үндсэн сервер асаалттай ч өгөгдлийн сантай холбогдож чадахгүй байна.";
     color = 0xef4444;
   } else if (onlineTcp < tcpList.length) {
-    stateLabel = `🟡 DEGRADED — ${onlineTcp}/${tcpList.length} DB nodes reachable`;
+    stateLabel = `🟡 АНХААР — Баазын ${onlineTcp}/${tcpList.length} сервер ажиллаж байна`;
+    stateDesc = "Зарим өгөгдлийн сангийн сервер холбогдохгүй байна.";
     color = 0xf59e0b;
   }
 
-  const backTxt = hCode === "200" ? "✅ `200 OK`" : `❌ \`HTTP ${hCode}\``;
-  const dbTxt = hCode !== "200" ? "⚠️ `Unknown`" : dCode === "200" ? "✅ `200 OK`" : `❌ \`HTTP ${dCode}\``;
+  const backTxt = hCode === "200" ? "🟢 Хэвийн (`200 OK`)" : `🔴 Зогссон (\`HTTP ${hCode}\`)`;
+  const dbTxt = hCode !== "200" ? "⚠️ Шалгах боломжгүй" : dCode === "200" ? "🟢 Холбогдсон (`200 OK`)" : `🔴 Тасарсан (\`HTTP ${dCode}\`)`;
+  const nodesTxt = tcpList.length
+    ? `${onlineTcp === tcpList.length ? "🟢" : "🟡"} \`${onlineTcp}/${tcpList.length} холбогдсон\``
+    : "Тохируулаагүй";
 
   const sshMap = Object.fromEntries(sshList.map((s) => [s.ip, s]));
   const nodeFields = tcpList.map((n, idx) => {
     const s = sshMap[n.host];
-    const lines = [`**Ping:** ${n.ok ? `✅ \`${n.ping}\`` : `❌ \`${n.ping}\``}`];
+    const lines = [`**Сүлжээний хурд:** ${n.ok ? `🟢 Хэвийн (\`${n.ping}\`)` : `🔴 Холбогдоогүй (\`${n.ping}\`)`}`];
     if (s && s.ok) {
       lines.push(
-        `**CPU (${s.cores}c):**\n\`${makeBar(s.cpu)}\``,
-        `**RAM (${s.memTxt}):**\n\`${makeBar(s.memPct)}\``,
-        `**Disk (${s.diskTxt}):**\n\`${makeBar(s.diskPct)}\``
+        `**⚡ Процессор (${s.cores} цөм):**\n\`${makeBar(s.cpu)}\``,
+        `**🧠 Санах ой (${s.memTxt}):**\n\`${makeBar(s.memPct)}\``,
+        `**💾 Диск (${s.diskTxt}):**\n\`${makeBar(s.diskPct)}\``
       );
     } else if (dbSshNodes.length) {
-      lines.push("*SSH metrics unavailable*");
+      lines.push("*Серверийн дотоод үзүүлэлт уншигдсангүй*");
     }
     return {
-      name: `🖥️ Node ${idx + 1} • ${n.host}`,
+      name: `🖥️ Баазын сервер ${idx + 1} • ${n.host}`,
       value: lines.join("\n"),
       inline: true,
     };
   });
 
   const embed = new EmbedBuilder()
-    .setTitle(`🅿️ ParkEase Health — ${os.hostname()}`)
-    .setDescription(
-      `**${stateLabel}**\n` +
-        `**Backend (\`/health\`):** ${backTxt}  •  **DB (\`/baazTuluv\`):** ${dbTxt}` +
-        (tcpList.length ? `  •  **Nodes:** \`${onlineTcp}/${tcpList.length}\`` : "")
-    )
+    .setTitle(`🅿️ ParkEase Системийн Эрүүл Мэнд — ${os.hostname()}`)
+    .setDescription(`**${stateLabel}**\n${stateDesc}`)
     .setColor(color)
-    .addFields(...nodeFields)
-    .setFooter({ text: "Server Guardian • ParkEase Health" })
+    .addFields(
+      { name: "⚙️ Үндсэн сервер (API)", value: backTxt, inline: true },
+      { name: "🗄️ Өгөгдлийн сан (Бааз)", value: dbTxt, inline: true },
+      { name: "🖥️ Баазын серверүүд", value: nodesTxt, inline: true },
+      ...nodeFields
+    )
+    .setFooter({ text: "Серверийн хамгаалагч • ParkEase хяналт" })
     .setTimestamp();
 
   const okSsh = tcpList.map((n) => sshMap[n.host]).filter((s) => s && s.ok);
@@ -235,9 +246,9 @@ async function buildDbPayload() {
       data: {
         labels: okSsh.map((s) => s.ip),
         datasets: [
-          { label: "CPU %", data: okSsh.map((s) => s.cpu), backgroundColor: "#22c55e" },
-          { label: "RAM %", data: okSsh.map((s) => s.memPct), backgroundColor: "#38bdf8" },
-          { label: "Disk %", data: okSsh.map((s) => s.diskPct), backgroundColor: "#f59e0b" },
+          { label: "Процессор %", data: okSsh.map((s) => s.cpu), backgroundColor: "#22c55e" },
+          { label: "Санах ой %", data: okSsh.map((s) => s.memPct), backgroundColor: "#38bdf8" },
+          { label: "Диск %", data: okSsh.map((s) => s.diskPct), backgroundColor: "#f59e0b" },
         ],
       },
       options: {
@@ -252,8 +263,8 @@ async function buildDbPayload() {
   }
 
   const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId("refresh_db").setLabel("Refresh").setEmoji("🔄").setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId("refresh_status").setLabel("Host Status").setEmoji("📊").setStyle(ButtonStyle.Primary)
+    new ButtonBuilder().setCustomId("refresh_db").setLabel("Шинэчлэх").setEmoji("🔄").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("refresh_status").setLabel("Серверийн төлөв").setEmoji("📊").setStyle(ButtonStyle.Primary)
   );
   return { embeds: [embed], components: [row] };
 }

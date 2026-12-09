@@ -201,11 +201,28 @@ if [[ -z "$CRITICAL_KIND" && -f "$CRITICAL_STATE_FILE" ]]; then
   fi
   if [[ -n "${DISCORD_BOT_TOKEN:-}" && -n "$CRITICAL_CHANNEL" ]]; then
     REC_PAYLOAD=$(node -e '
+      const kinds = {
+        BACKEND_DOWN: "Үндсэн сервер (API) зогссон байсан",
+        DB_DOWN: "Өгөгдлийн сан (Бааз) тасарсан байсан",
+        WEB_DOWN: "Вэб хуудас нээгдэхгүй байсан",
+        REDIS_DOWN: "Шуурхай санах ой (Redis) тасарсан байсан",
+        MONGO_NODE_DOWN: "Баазын сервер холбогдохгүй байсан",
+        SERVICE_DOWN: "Системийн үйлчилгээ зогссон байсан",
+        PM2_DOWN: "Програмын процесс унтарсан байсан",
+        NGINX_DEAD: "Вэб дамжуулагч (Nginx) тасарсан байсан"
+      };
+      const kindMn = kinds[process.argv[2]] || process.argv[2];
       console.log(JSON.stringify({
         embeds: [{
-          title: `🟢 RECOVERED — ParkEase (${process.argv[1]})`,
-          description: `**${process.argv[2]}** has recovered.\n- **Downtime:** \`${process.argv[3]}\`\n- \`/health\`: **200 OK**\n- \`/baazTuluv\`: **200 OK (DB Connected)**`,
+          title: `🟢 СЭРГЭЛЭЭ — ParkEase хэвийн ажиллаж эхэллээ (${process.argv[1]})`,
+          description: `**Өмнөх асуудал:** ${kindMn}\nОдоо бүх үндсэн систем хэвийн ажиллаж байна.`,
           color: 2278750,
+          fields: [
+            { name: "⏱️ Тасалдсан хугацаа", value: `\`${process.argv[3]}\``, inline: true },
+            { name: "⚙️ Үндсэн сервер", value: "🟢 Хэвийн (`200 OK`)", inline: true },
+            { name: "🗄️ Өгөгдлийн сан", value: "🟢 Холбогдсон (`200 OK`)", inline: true }
+          ],
+          footer: { text: "ParkEase Хяналт • Автомат сэргээлт амжилттай" },
           timestamp: new Date().toISOString()
         }]
       }));
@@ -364,15 +381,16 @@ if [[ ${#ISSUES[@]} -eq 0 ]]; then
         } catch {}
         console.log(JSON.stringify({
           embeds: [{
-            title: `💚 Daily Guardian Heartbeat — ${host}`,
-            description: "All automated checks passed ($0 AI cost).",
+            title: `💚 Өдрийн эрүүл мэндийн тайлан — ${host}`,
+            description: "Сүүлийн шалгалтаар ямар ч алдаа, саатал илэрсэнгүй. Бүх систем хэвийн ажиллаж байна.",
             color: 2278750,
             fields: [
-              { name: "PM2", value: pm2, inline: true },
-              { name: "RAM", value: mem, inline: true },
-              { name: "Disk /", value: disk, inline: true },
-              { name: "Uptime", value: up, inline: false }
+              { name: "⚙️ Ажиллаж буй програм", value: pm2.replace("online", "хэвийн"), inline: true },
+              { name: "🧠 Санах ой (RAM)", value: mem, inline: true },
+              { name: "💾 Диск (Хадгалах зай)", value: disk.replace("free", "сул"), inline: true },
+              { name: "⏱️ Тасралтгүй ажилласан", value: up, inline: false }
             ],
+            footer: { text: "Серверийн хамгаалагч • Өдрийн тайлан" },
             timestamp: new Date().toISOString()
           }]
         }));
@@ -389,14 +407,14 @@ fi
 TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 ISSUE_SUMMARY=$(printf '%s; ' "${ISSUES[@]}")
 
-# Cooldown deduplication: 30 min for normal alerts; CRITICAL backend/db outages always attempt recovery on each 5-min run
+# Cooldown deduplication: 20 min (1200s) for normal alerts; CRITICAL outages always attempt recovery on each 5-min run
 SKIP_DISCORD_ALERT=0
 ALERT_HASH=$(printf '%s' "$ISSUE_SUMMARY" | md5sum | awk '{print $1}')
 COOLDOWN_FILE="/tmp/claude-guardian-alert-${ALERT_HASH}"
 if [[ -f "$COOLDOWN_FILE" ]]; then
   LAST_TS=$(cat "$COOLDOWN_FILE" 2>/dev/null || echo "0")
   NOW_TS=$(date +%s)
-  if [[ -z "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 1800 )); then
+  if [[ -z "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 1200 )); then
     exit 0
   fi
   if [[ -n "$CRITICAL_KIND" ]] && (( NOW_TS - LAST_TS < 300 )); then
@@ -481,60 +499,105 @@ if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "$TARGET_
       mem = parseInt(execSync("free -m | awk '\''NR==2{printf \"%.0f\", ($3/$2)*100}'\''").toString().trim()) || 0;
       cpu = parseInt(execSync("node -e '\''const fs=require(\"fs\");const r=()=>{const a=fs.readFileSync(\"/proc/stat\",\"utf8\").split(\"\\n\")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)'\''").toString().trim()) || 0;
     } catch {}
+    const bar = (v) => {
+      const n = Math.max(0, Math.min(10, Math.round(v / 10)));
+      return "█".repeat(n) + "░".repeat(10 - n) + ` ${v}%`;
+    };
     const chartCfg = {
       type: "bar",
       data: {
-        labels: ["CPU %", "RAM %", "Disk %"],
-        datasets: [{ label: host, data: [cpu, mem, disk], backgroundColor: ["#ef4444", "#f59e0b", "#3b82f6"] }]
+        labels: ["Процессор %", "Санах ой %", "Диск %"],
+        datasets: [{ label: host, data: [cpu, mem, disk], backgroundColor: ["#ef4444", "#38bdf8", "#f59e0b"] }]
       },
-      options: { scales: { yAxes: [{ ticks: { beginAtZero: true, max: 100 } }] }, legend: { display: false } }
+      options: {
+        legend: { display: false },
+        scales: {
+          xAxes: [{ ticks: { fontColor: "#e5e7eb" }, gridLines: { color: "rgba(255,255,255,0.06)" } }],
+          yAxes: [{ ticks: { beginAtZero: true, max: 100, fontColor: "#9ca3af" }, gridLines: { color: "rgba(255,255,255,0.08)" } }]
+        }
+      }
     };
-    const chartUrl = "https://quickchart.io/chart?w=500&h=240&bkg=white&c=" + encodeURIComponent(JSON.stringify(chartCfg));
+    const chartUrl = "https://quickchart.io/chart?w=540&h=220&bkg=" + encodeURIComponent("#2b2d31") + "&c=" + encodeURIComponent(JSON.stringify(chartCfg));
 
     if (criticalKind) {
-      const titles = {
-        DB_DOWN: `🗄️💥 CRITICAL: PARKEASE DATABASE DOWN — ${host}`,
-        BACKEND_DOWN: `🔴💥 CRITICAL: PARKEASE BACKEND DOWN — ${host}`,
-        WEB_DOWN: `🌐💥 CRITICAL: PARKEASE WEB DOWN — ${host}`,
-        REDIS_DOWN: `⚡💥 CRITICAL: REDIS DOWN — ${host}`,
-        MONGO_NODE_DOWN: `🗄️💥 CRITICAL: MONGO NODE UNREACHABLE — ${host}`,
-        SERVICE_DOWN: `🛑💥 CRITICAL: SYSTEM SERVICE DOWN — ${host}`,
-        PM2_DOWN: `🛑💥 CRITICAL: PM2 PROCESS DOWN — ${host}`,
-        NGINX_DEAD: `🌐💥 CRITICAL: NGINX DEAD UPSTREAM — ${host}`
+      const info = {
+        DB_DOWN: {
+          title: `🗄️💥 ЯАРАЛТАЙ: Өгөгдлийн сан (Бааз) тасарсан байна — ${host}`,
+          desc: "Үндсэн сервер асаалттай ч өгөгдлийн сантай холбогдож чадахгүй байна. Машин бүртгэл болон төлбөр хадгалагдахгүй байх эрсдэлтэй."
+        },
+        BACKEND_DOWN: {
+          title: `🔴💥 ЯАРАЛТАЙ: ParkEase үндсэн сервер зогссон байна — ${host}`,
+          desc: "Үндсэн програм хариу өгөхгүй байна. Апп, хаалга нээлт болон төлбөрийн систем түр ажиллахгүй байж болзошгүй."
+        },
+        WEB_DOWN: {
+          title: `🌐💥 ЯАРАЛТАЙ: Вэб хуудас нээгдэхгүй байна — ${host}`,
+          desc: "Хяналтын самбар болон вэб хэрэглэгчдэд нээгдэхгүй эсвэл алдаа зааж байна."
+        },
+        REDIS_DOWN: {
+          title: `⚡💥 ЯАРАЛТАЙ: Шуурхай санах ой (Redis) тасарсан — ${host}`,
+          desc: "Бодит цагийн мэдэгдэл болон хаалганы дохиололд саатал гарч болзошгүй."
+        },
+        MONGO_NODE_DOWN: {
+          title: `🗄️💥 ЯАРАЛТАЙ: Баазын серверт холбогдож чадсангүй — ${host}`,
+          desc: "Өгөгдлийн сангийн серверийн сүлжээний холболт тасарсан байна."
+        },
+        SERVICE_DOWN: {
+          title: `🛑💥 ЯАРАЛТАЙ: Системийн үйлчилгээ зогссон байна — ${host}`,
+          desc: "Чухал суурь үйлчилгээ (Бааз эсвэл Redis) унтарсан байна."
+        },
+        PM2_DOWN: {
+          title: `🛑💥 ЯАРАЛТАЙ: Програмын процесс унтарсан байна — ${host}`,
+          desc: "Сервер дээрх үндсэн програм зогссон эсвэл алдаатай унтарлаа."
+        },
+        NGINX_DEAD: {
+          title: `🌐💥 ЯАРАЛТАЙ: Вэб дамжуулагчийн (Nginx) дотоод холболт тасарсан — ${host}`,
+          desc: "Гаднаас ирэх хүсэлтийг дотоод програм руу дамжуулж чадахгүй байна."
+        }
       };
-      const title = titles[criticalKind] || `🔴💥 CRITICAL: ${criticalKind} — ${host}`;
+      const meta = info[criticalKind] || {
+        title: `🔴💥 ЯАРАЛТАЙ АСУУДАЛ (${criticalKind}) — ${host}`,
+        desc: "Системд ноцтой саатал илэрлээ. Автомат оношилгоо ба засвар хийхийг оролдож байна."
+      };
       console.log(JSON.stringify({
-        content: `${ping} **CRITICAL INCIDENT (${criticalKind})**`,
+        content: `${ping} 🚨 **НОЦТОЙ СААТАЛ ИЛЭРЛЭЭ (${criticalKind})**`,
         embeds: [{
-          title,
-          description: "⚠️ **High-priority production outage detected.** Autonomous diagnosis & repair attempted:",
+          title: meta.title,
+          description: `⚠️ **Нөлөөлөл:** ${meta.desc}\n*Автомат хяналтын систем шалтгааныг шалгаж, сэргээх оролдлого хийлээ:*`,
           color: 10027008,
           fields: [
-            { name: "❗ Incident", value: summary || criticalKind, inline: false },
-            { name: "🛠️ Root Cause, Code Changes & Status", value: aiOut || "No output", inline: false }
+            { name: "❗ Юу болсон бэ?", value: summary || criticalKind, inline: false },
+            { name: "🛠️ Шалтгаан ба хийсэн засвар", value: aiOut || "Мэдээлэл байхгүй", inline: false },
+            { name: "⚡ Процессор", value: `\`${bar(cpu)}\``, inline: true },
+            { name: "🧠 Санах ой", value: `\`${bar(mem)}\``, inline: true },
+            { name: "💾 Диск", value: `\`${bar(disk)}\``, inline: true }
           ],
           image: { url: chartUrl },
-          footer: { text: "ParkEase Critical Watch • Non-stop Auto-Recovery" },
+          footer: { text: "ParkEase Яаралтай Хяналт • Автомат сэргээлт" },
           timestamp: new Date().toISOString()
         }],
         components: [{
           type: 1,
           components: [
-            { type: 2, style: 2, label: "Host Status", emoji: { name: "📊" }, custom_id: "critical_check_status" },
-            { type: 2, style: 1, label: "DB & ParkEase", emoji: { name: "🗄️" }, custom_id: "critical_check_db" }
+            { type: 2, style: 2, label: "Серверийн төлөв", emoji: { name: "📊" }, custom_id: "critical_check_status" },
+            { type: 2, style: 1, label: "Систем ба Бааз", emoji: { name: "🗄️" }, custom_id: "critical_check_db" }
           ]
         }]
       }));
     } else {
       console.log(JSON.stringify({
         embeds: [{
-          title: `🚨 Server Alert — ${host}`,
+          title: `⚠️ Серверийн анхааруулга — ${host}`,
+          description: "Систем бүрэн зогсоогүй ч анхаарах шаардлагатай үзүүлэлт илэрлээ:",
           color: 15158332,
           fields: [
-            { name: "Detected", value: summary || "Anomaly", inline: false },
-            { name: "Diagnosis & Action", value: aiOut || "No output", inline: false }
+            { name: "🔎 Илэрсэн зүйл", value: summary || "Анхааруулга", inline: false },
+            { name: "🛠️ Шалтгаан ба авсан арга хэмжээ", value: aiOut || "Мэдээлэл байхгүй", inline: false },
+            { name: "⚡ Процессор", value: `\`${bar(cpu)}\``, inline: true },
+            { name: "🧠 Санах ой", value: `\`${bar(mem)}\``, inline: true },
+            { name: "💾 Диск", value: `\`${bar(disk)}\``, inline: true }
           ],
           image: { url: chartUrl },
+          footer: { text: "Серверийн хамгаалагч • Ердийн анхааруулга" },
           timestamp: new Date().toISOString()
         }]
       }));
