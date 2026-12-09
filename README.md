@@ -23,6 +23,7 @@
    - Create `#server-control` → right-click → **Copy Channel ID** (`DISCORD_CONTROL_CHANNEL_ID`)
    - Create `#server-alerts` → right-click → **Copy Channel ID** (`DISCORD_ALERT_CHANNEL_ID`)
    - Create `#server-critical` → right-click → **Copy Channel ID** (`DISCORD_CRITICAL_CHANNEL_ID`)
+   - Optional: Create `#server-dashboard` → right-click → **Copy Channel ID** (`DISCORD_DASHBOARD_CHANNEL_ID`) for a single pinned live status card updated every 2 minutes
 
 ---
 

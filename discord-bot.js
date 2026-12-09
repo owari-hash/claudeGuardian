@@ -20,6 +20,9 @@ const ALLOWED_USER_IDS = (process.env.ALLOWED_DISCORD_USER_ID || "")
   .filter(Boolean);
 const ALLOW_ALL_IN_CONTROL_CHANNEL = ALLOWED_USER_IDS.includes("*");
 const CONTROL_CHANNEL_ID = (process.env.DISCORD_CONTROL_CHANNEL_ID || "").trim();
+const DASHBOARD_CHANNEL_ID = (process.env.DISCORD_DASHBOARD_CHANNEL_ID || CONTROL_CHANNEL_ID || "").trim();
+const DASHBOARD_REFRESH_SEC = Math.max(30, Number(process.env.DASHBOARD_REFRESH_SEC) || 120);
+const DASHBOARD_STATE_FILE = "/tmp/claude-guardian-dashboard-msg.json";
 const COMMAND_MODEL = (process.env.CLAUDE_COMMAND_MODEL || "haiku").trim();
 const HEAVY_MODEL = (process.env.CLAUDE_HEAVY_MODEL || "sonnet").trim();
 const MAX_TURNS = String(process.env.CLAUDE_COMMAND_MAX_TURNS || "25").trim();
@@ -274,6 +277,177 @@ function appendLog(text) {
   fs.appendFile(LOG_FILE, line, () => {});
 }
 
+async function buildLiveDashboardPayload() {
+  const healthUrl = (process.env.PARKEASE_HEALTH_URL || "http://127.0.0.1:8091/health").trim();
+  const dbUrl = (process.env.PARKEASE_DB_URL || "http://127.0.0.1:8091/baazTuluv").trim();
+  const webUrl = (process.env.PARKEASE_WEB_URL || "http://127.0.0.1:3011").trim();
+  const redisHost = (process.env.REDIS_HOST || "127.0.0.1").trim();
+  const redisPort = Number(process.env.REDIS_PORT || 6379);
+
+  const net = require("net");
+  const checkRedis = () =>
+    new Promise((resolve) => {
+      const s = net.connect({ host: redisHost, port: redisPort });
+      s.setTimeout(2500);
+      s.on("connect", () => s.write("PING\r\n"));
+      s.on("data", (d) => {
+        if (d.toString().includes("PONG")) {
+          s.destroy();
+          resolve(true);
+        }
+      });
+      s.on("timeout", () => { s.destroy(); resolve(false); });
+      s.on("error", () => { s.destroy(); resolve(false); });
+    });
+
+  const [raw, redisOk] = await Promise.all([
+    runShell(`
+      CPU=$(node -e 'const fs=require("fs");const r=()=>{const a=fs.readFileSync("/proc/stat","utf8").split("\\n")[0].trim().split(/\\s+/).slice(1).map(Number);return[a[3]+a[4],a.reduce((x,y)=>x+y,0)]};const[i1,t1]=r();setTimeout(()=>{const[i2,t2]=r();console.log(Math.round((1-(i2-i1)/(t2-t1))*100))},300)' 2>/dev/null || echo 0)
+      CORES=$(nproc 2>/dev/null || echo 1)
+      MEM_INFO=$(free -m | awk 'NR==2{printf "%.0f|%.1f/%.1f GB", ($3/$2)*100, $3/1024, $2/1024}' 2>/dev/null || echo "0|n/a")
+      DISK_INFO=$(df -BG -P / | awk 'NR==2{gsub(/G/,"",$2);gsub(/G/,"",$3);gsub(/G/,"",$4);gsub(/%/,"",$5);printf "%s|%s/%s GB (%s GB сул)", $5, $3, $2, $4}' 2>/dev/null || echo "0|n/a")
+      UP=$(uptime -p 2>/dev/null || uptime | awk -F',' '{print $1}')
+      PM2_OK=$(pm2 jlist 2>/dev/null | node -e 'let d="";process.stdin.on("data",c=>d+=c);process.stdin.on("end",()=>{try{const l=JSON.parse(d||"[]").filter(p=>p.name!=="claude-guardian-monitor"&&p.name!=="claude-guardian-fast-probe");console.log(l.filter(p=>p.pm2_env?.status==="online").length+"/"+l.length)}catch{console.log("n/a")}})' 2>/dev/null || echo "n/a")
+      H=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 3 "${healthUrl}" 2>/dev/null; true)
+      D=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 3 "${dbUrl}" 2>/dev/null; true)
+      W=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 3 "${webUrl}" 2>/dev/null; true)
+      printf "%s|%s|%s|%s|%s|%s|%s|%s|%s" "\${CPU:-0}" "\${CORES:-1}" "\${MEM_INFO:-0|n/a}" "\${DISK_INFO:-0|n/a}" "\${UP:-n/a}" "\${PM2_OK:-n/a}" "\${H:-000}" "\${D:-000}" "\${W:-000}"
+    `),
+    checkRedis(),
+  ]);
+
+  const p = raw.trim().split("|");
+  const cpu = Number(p[0]) || 0;
+  const cores = p[1] || "1";
+  const mem = Number(p[2]) || 0;
+  const memDetail = p[3] || "n/a";
+  const disk = Number(p[4]) || 0;
+  const diskDetail = p[5] || "n/a";
+  const up = (p[6] || "n/a").slice(0, 80);
+  const pm2Ok = (p[7] || "n/a").slice(0, 30);
+  const hCode = p[8] || "000";
+  const dCode = p[9] || "000";
+  const wCode = Number(p[10] || 0);
+
+  const apiOk = hCode === "200";
+  const dbOk = apiOk && dCode === "200";
+  const webOk = wCode > 0 && wCode < 500;
+
+  let pausedNote = "";
+  try {
+    if (fs.existsSync("/tmp/claude-guardian-paused-until")) {
+      const until = Number(fs.readFileSync("/tmp/claude-guardian-paused-until", "utf8").trim());
+      if (until > Math.floor(Date.now() / 1000)) {
+        pausedNote = `\n⏸️ **Анхааруулга түр зогссон:** <t:${until}:R> буцаж асна`;
+      }
+    }
+  } catch {}
+
+  let statusHeadline = "🟢 **БҮХ СИСТЕМ ХЭВИЙН АЖИЛЛАЖ БАЙНА**";
+  let color = 0x22c55e;
+  if (!apiOk) {
+    statusHeadline = "🔴 **ҮНДСЭН СЕРВЕР (API) ЗОГССОН БАЙНА**";
+    color = 0x990000;
+  } else if (!dbOk) {
+    statusHeadline = "🗄️ **ӨГӨГДЛИЙН САН (БААЗ) ТАСАРСАН БАЙНА**";
+    color = 0xef4444;
+  } else if (!webOk || !redisOk) {
+    statusHeadline = "🟠 **ЗАРИМ ҮЙЛЧИЛГЭЭНД СААТАЛ ИЛЭРЛЭЭ**";
+    color = 0xf59e0b;
+  } else if (cpu > 85 || mem > 90 || disk > 85) {
+    statusHeadline = "🟡 **СИСТЕМ ХЭВИЙН Ч АЧААЛАЛ ӨНДӨР БАЙНА**";
+    color = 0xf59e0b;
+  }
+
+  const chartCfg = {
+    type: "bar",
+    data: {
+      labels: [`Процессор (${cores}c)`, "Санах ой", "Диск"],
+      datasets: [{ label: os.hostname(), data: [cpu, mem, disk], backgroundColor: ["#22c55e", "#38bdf8", "#f59e0b"] }],
+    },
+    options: {
+      legend: { display: false },
+      scales: {
+        xAxes: [{ ticks: { fontColor: "#e5e7eb" }, gridLines: { color: "rgba(255,255,255,0.06)" } }],
+        yAxes: [{ ticks: { beginAtZero: true, max: 100, fontColor: "#9ca3af" }, gridLines: { color: "rgba(255,255,255,0.08)" } }],
+      },
+    },
+  };
+
+  const mins = Math.round(DASHBOARD_REFRESH_SEC / 60);
+  const embed = new EmbedBuilder()
+    .setTitle(`📡 Шууд Хяналтын Самбар — ${os.hostname()}`)
+    .setDescription(`${statusHeadline}\n⏱️ **Ажилласан хугацаа:** \`${up}\`${pausedNote}`)
+    .setColor(color)
+    .addFields(
+      { name: "⚙️ Үндсэн сервер", value: apiOk ? "🟢 Хэвийн (`200`)" : `🔴 Зогссон (\`${hCode}\`)`, inline: true },
+      { name: "🌐 Вэб хуудас", value: webOk ? `🟢 Нээгдэж байна (\`${wCode}\`)` : `🔴 Алдаатай (\`${wCode || "000"}\`)`, inline: true },
+      { name: "🗄️ Өгөгдлийн сан", value: !apiOk ? "⚠️ Тодорхойгүй" : dbOk ? "🟢 Холбогдсон" : `🔴 Тасарсан (\`${dCode}\`)`, inline: true },
+      { name: "⚡ Redis", value: redisOk ? "🟢 Хэвийн" : "🔴 Тасарсан", inline: true },
+      { name: "📦 Програмууд (PM2)", value: `\`${pm2Ok} хэвийн\``, inline: true },
+      { name: "🔄 Автомат шинэчлэлт", value: `${mins} минут тутамд`, inline: true },
+      { name: `⚡ Процессор (${cores} цөм)`, value: `\`${makeBar(cpu)}\``, inline: true },
+      { name: `🧠 Санах ой (RAM)`, value: `\`${makeBar(mem)}\`\n${memDetail}`, inline: true },
+      { name: `💾 Диск`, value: `\`${makeBar(disk)}\`\n${diskDetail}`, inline: true }
+    )
+    .setImage(darkChartUrl(chartCfg, 580, 210))
+    .setFooter({ text: "Серверийн хамгаалагч • Нэг зурваст шууд шинэчлэгдэнэ" })
+    .setTimestamp();
+
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId("refresh_dashboard").setLabel("Одоо шинэчлэх").setEmoji("🔄").setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId("critical_check_db").setLabel("Дэлгэрэнгүй Бааз").setEmoji("🗄️").setStyle(ButtonStyle.Primary)
+  );
+  return { embeds: [embed], components: [row] };
+}
+
+let dashboardUpdating = false;
+async function syncPinnedDashboard({ forceNew = false, targetChannelId = DASHBOARD_CHANNEL_ID } = {}) {
+  if (!targetChannelId || dashboardUpdating) return null;
+  dashboardUpdating = true;
+  try {
+    const channel = await client.channels.fetch(targetChannelId).catch(() => null);
+    if (!channel || !channel.isTextBased()) return null;
+    const payload = await buildLiveDashboardPayload();
+
+    let msg = null;
+    if (!forceNew && fs.existsSync(DASHBOARD_STATE_FILE)) {
+      try {
+        const saved = JSON.parse(fs.readFileSync(DASHBOARD_STATE_FILE, "utf8"));
+        if (saved.channelId === targetChannelId && saved.messageId) {
+          msg = await channel.messages.fetch(saved.messageId).catch(() => null);
+        }
+      } catch {}
+    }
+
+    if (!forceNew && !msg) {
+      const pinned = await channel.messages.fetchPinned().catch(() => null);
+      if (pinned) {
+        msg = pinned.find(
+          (m) => m.author?.id === client.user?.id && m.embeds?.[0]?.title?.startsWith("📡 Шууд Хяналтын Самбар")
+        ) || null;
+      }
+    }
+
+    if (msg) {
+      await msg.edit(payload);
+    } else {
+      msg = await channel.send(payload);
+      await msg.pin().catch(() => {});
+    }
+
+    try {
+      fs.writeFileSync(DASHBOARD_STATE_FILE, JSON.stringify({ channelId: targetChannelId, messageId: msg.id }));
+    } catch {}
+    return msg;
+  } catch (e) {
+    console.error("Dashboard sync error:", e.message);
+    return null;
+  } finally {
+    dashboardUpdating = false;
+  }
+}
+
 async function sendChunked(channel, text) {
   const content = (text || "(empty output)").trim();
   const maxLen = 1900;
@@ -389,6 +563,10 @@ client.once("clientReady", () => {
       }
     } catch {}
   }
+  if (DASHBOARD_CHANNEL_ID) {
+    syncPinnedDashboard();
+    setInterval(() => syncPinnedDashboard(), DASHBOARD_REFRESH_SEC * 1000).unref();
+  }
 });
 
 client.on("interactionCreate", async (interaction) => {
@@ -407,6 +585,11 @@ client.on("interactionCreate", async (interaction) => {
   if (interaction.customId === "refresh_status") {
     await interaction.deferUpdate().catch(() => {});
     const payload = await buildStatusPayload();
+    return interaction.editReply(payload).catch(() => {});
+  }
+  if (interaction.customId === "refresh_dashboard") {
+    await interaction.deferUpdate().catch(() => {});
+    const payload = await buildLiveDashboardPayload();
     return interaction.editReply(payload).catch(() => {});
   }
   if (interaction.customId === "critical_check_db") {
@@ -492,7 +675,8 @@ client.on("messageCreate", async (message) => {
         "- `!pause 15m` — Засвар/шинэчлэлтийн үед анхааруулга түр зогсоох (жишээ: `15m`, `1h`)",
         "- `!resume` — Түр зогсоосон хяналтыг буцааж асаах",
         "- `!logs` — Хамгаалагчийн сүүлийн 30 мөр лог харах — \$0",
-        "- `!update` — Хамгаалагчийг өөрийг нь шинэчлэх — \$0",
+        "- `!dashboard` — Пин хийсэн шууд хяналтын самбарыг шинэчлэх — $0",
+        "- `!update` — Хамгаалагчийг өөрийг нь шинэчлэх — $0",
         "- Энгийн текстээр бичвэл AI инженер өөрөө шалгаж засна.",
       ].join("\n")
     ).catch((e) => console.error("Send error:", e.message));
@@ -573,6 +757,16 @@ client.on("messageCreate", async (message) => {
     } catch (e) {
       return safeReply(`❌ Тайлан уншихад алдаа гарлаа: ${e.message}`);
     }
+  }
+
+  if (text === "!dashboard") {
+    const targetId = DASHBOARD_CHANNEL_ID || message.channel.id;
+    const msg = await syncPinnedDashboard({ targetChannelId: targetId });
+    if (!msg) return safeReply("❌ Самбар үүсгэхэд алдаа гарлаа.");
+    if (targetId !== message.channel.id) {
+      return safeReply(`📡 Шууд хяналтын самбар шинэчлэгдлээ: <#${targetId}>`);
+    }
+    return;
   }
 
   if (text === "!db" || text === "!parkease" || text === "!health") {
