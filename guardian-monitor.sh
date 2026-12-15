@@ -309,8 +309,8 @@ if command -v nginx >/dev/null 2>&1; then
   fi
 fi
 
-# 5. SSH brute-force check (>= 25 failed attempts in last 500 auth.log lines, excluding whitelist.ips)
-if [[ -f /var/log/auth.log ]]; then
+# 5. SSH brute-force check (disabled by default; set ENABLE_SSH_BRUTEFORCE_ALERT=1 to enable)
+if [[ "${ENABLE_SSH_BRUTEFORCE_ALERT:-0}" == "1" && -f /var/log/auth.log ]]; then
   BRUTE_IPS=$(tail -n 500 /var/log/auth.log 2>/dev/null \
     | grep -E "Failed password|Invalid user" \
     | grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' \
@@ -555,13 +555,18 @@ echo "----------------------------------------" >> "$LOG_FILE"
 
 # Send Rich Embed + Graph Alert to Discord:
 # Critical outages -> DISCORD_CRITICAL_CHANNEL_ID (fallback DISCORD_ALERT_CHANNEL_ID)
-# Routine warnings -> DISCORD_ALERT_CHANNEL_ID
+# Routine non-critical warnings are suppressed unless ALERT_ON_WARNINGS=1
 TARGET_CHANNEL_ID="${DISCORD_ALERT_CHANNEL_ID:-}"
 if [[ -n "$CRITICAL_KIND" && -n "${DISCORD_CRITICAL_CHANNEL_ID:-}" ]]; then
   TARGET_CHANNEL_ID="${DISCORD_CRITICAL_CHANNEL_ID}"
 fi
 
-if [[ "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "$TARGET_CHANNEL_ID" ]]; then
+SHOULD_SEND_DISCORD=0
+if [[ -n "$CRITICAL_KIND" || "${ALERT_ON_WARNINGS:-0}" == "1" ]]; then
+  SHOULD_SEND_DISCORD=1
+fi
+
+if [[ "$SHOULD_SEND_DISCORD" -eq 1 && "$SKIP_DISCORD_ALERT" -eq 0 && -n "${DISCORD_BOT_TOKEN:-}" && -n "$TARGET_CHANNEL_ID" ]]; then
   DISCORD_SUMMARY="$ISSUE_SUMMARY"
   if [[ -n "$SNOOZE_NOTE" ]]; then
     DISCORD_SUMMARY="${ISSUE_SUMMARY}
