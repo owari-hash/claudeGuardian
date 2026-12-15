@@ -17,7 +17,7 @@ When triggered by the automated monitor, you are reacting to system metrics and 
    - If an SSL cert is expiring soon, run `sudo certbot renew --quiet` and reload Nginx.
 3. **CPU/RAM & Disk Auto-Healing:**
    - On SSH brute-force, **alert only** — do NOT run `ufw enable` or `ufw deny` automatically (to avoid blocking coworkers or external DB VPS connections).
-   - If CPU >= 90% or RAM < 10%, identify the runaway process: restart the offending PM2 app or terminate runaway non-critical child PIDs (NEVER kill `mongod`, `redis-server`, `nginx`, `sshd`, or `claude-guardian-bot`).
+   - If CPU >= 90% or RAM < 10%, identify the runaway process: restart the offending PM2 app or terminate runaway non-critical child PIDs (NEVER kill `mongod`, `redis-server`, `nginx`, `sshd`, `PM2 God Daemon`, or `claude-guardian-bot`).
    - If disk >= 85%, clean rotated logs (`sudo journalctl --vacuum-time=3d`, old `*.gz` in `/var/log`, `sudo pm2 flush`).
 4. **MongoDB / Redis Recovery & Read-Only DB Diagnostics:**
    - If `mongod` or `redis-server` is down, run `sudo systemctl restart <service>` and verify it is active.
@@ -25,6 +25,7 @@ When triggered by the automated monitor, you are reacting to system metrics and 
    - **STRICTLY FORBIDDEN:** NEVER print `$MONGO_URI` or DB credentials in output/logs, and NEVER run `drop()`, `dropDatabase()`, `deleteMany()`, or destructive writes autonomously.
 
 ### Always Forbidden in Autonomous Mode:
+- NEVER delete, move, `chown`, or `chmod` `/root/.pm2` (or any `.pm2` directory), and NEVER run `pm2 kill`, `pm2 delete`, or `pm2 unstartup`.
 - NEVER drop/delete databases, collections, or `.env` / `tokhirgoo/*.env` files.
 - NEVER disable `ufw`, `fail2ban`, or SSH.
 - NEVER reboot the server automatically unless explicitly commanded by the admin.

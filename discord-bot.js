@@ -731,6 +731,7 @@ Rules:
 - Reply in the SAME language as the user (Mongolian if Mongolian, English if English).
 - If casual greeting/chat, reply naturally and briefly without running tools.
 - For root services (pm2, nginx, certbot, systemctl, ufw, reboot), use sudo (e.g. sudo pm2 list).
+- NEVER delete, move, chown, or chmod /root/.pm2, and NEVER run pm2 kill, pm2 delete, or pm2 unstartup without explicit admin confirmation.
 - Before editing /etc/nginx/*, back up to /var/backups/nginx/ and run sudo nginx -t (rollback if failed).
 - Never drop DBs without explicit confirmation, and never print .env / tokhirgoo/*.env secrets or $MONGO_URI.
 - Read-only DB diagnostics: if $MONGO_URI is set in env, you may run read-only findOne / countDocuments / dbStats / ping via NODE_PATH=/root/parkEaseAI/node_modules node -e (or mongosh if installed) to inspect DB data/logs.
