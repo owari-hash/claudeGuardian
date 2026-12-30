@@ -114,31 +114,23 @@ function redact(str) {
 
 function parseConnectionInfo() {
   if (!RAW_URI) return { error: "MONGO_RS_URI / MONGO_URI not configured in /etc/claude-guardian/env" };
-  let parsed;
-  try {
-    parsed = new URL(RAW_URI);
-  } catch {
-    return { error: "Invalid MONGO_RS_URI / MONGO_URI format" };
-  }
-  const authSource = parsed.searchParams.get("authSource") || "admin";
-  const user = parsed.username ? decodeURIComponent(parsed.username) : "";
-  const pass = parsed.password ? decodeURIComponent(parsed.password) : "";
+
+  // Parse manually because Node's new URL() rejects comma-separated replica set hosts
+  const m = RAW_URI.match(/^mongodb(?:\+srv)?:\/\/(?:([^:@/]+)(?::([^@/]*))?@)?([^/?]+)(?:\/([^?]*))?(?:\?(.*))?$/i);
+  if (!m) return { error: "Invalid MONGO_RS_URI / MONGO_URI format" };
+
+  const user = m[1] ? decodeURIComponent(m[1]) : "";
+  const pass = m[2] ? decodeURIComponent(m[2]) : "";
+  const rawHosts = (m[3] || "").split(",").map((s) => s.trim()).filter(Boolean);
+  const queryStr = m[5] || "";
+  const authSource = new URLSearchParams(queryStr).get("authSource") || "admin";
 
   const hostsFromEnv = (process.env.MONGO_NODES || "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-  const hostsFromUri = (parsed.host || "")
-    .split(",")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  // Also support mongodb://host1:27017,host2:27017,host3:27017/... where URL parses only first host
-  const rawHostMatch = RAW_URI.match(/^mongodb(?:\+srv)?:\/\/(?:[^@]+@)?([^/?]+)/i);
-  const rawHosts = rawHostMatch
-    ? rawHostMatch[1].split(",").map((s) => s.trim()).filter(Boolean)
-    : [];
 
-  const hosts = Array.from(new Set([...hostsFromEnv, ...rawHosts, ...hostsFromUri])).map((h) =>
+  const hosts = Array.from(new Set([...hostsFromEnv, ...rawHosts])).map((h) =>
     h.includes(":") ? h : `${h}:27017`
   );
   if (!hosts.length) return { error: "No MongoDB hosts found in MONGO_NODES or MONGO_URI" };
