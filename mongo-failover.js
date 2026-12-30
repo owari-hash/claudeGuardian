@@ -45,6 +45,7 @@ loadEnvFile();
 const RAW_URI = (process.env.MONGO_RS_URI || process.env.MONGO_URI || "").trim();
 const AUTO_FAILOVER = String(process.env.MONGO_AUTO_FAILOVER || "false").toLowerCase() === "true";
 const AUTO_FORCE = String(process.env.MONGO_AUTO_FORCE_RECONFIG || "false").toLowerCase() === "true";
+const VIA_SSH_ENV = String(process.env.MONGO_RS_VIA_SSH || "").toLowerCase();
 const COOLDOWN_SEC = Math.max(30, Number(process.env.MONGO_FAILOVER_COOLDOWN_SEC) || 120);
 const BOT_TOKEN = (process.env.DISCORD_BOT_TOKEN || "").trim();
 const CRITICAL_CHANNEL = (
@@ -52,6 +53,36 @@ const CRITICAL_CHANNEL = (
   process.env.DISCORD_ALERT_CHANNEL_ID ||
   ""
 ).trim();
+
+const SSH_NODE_MAP = new Map();
+for (const entry of (process.env.DB_SSH_NODES || "").split(",").map((s) => s.trim()).filter(Boolean)) {
+  const at = entry.indexOf("@");
+  const ip = (at >= 0 ? entry.slice(at + 1) : entry).split(":")[0];
+  if (ip) SSH_NODE_MAP.set(ip, at >= 0 ? entry : `root@${ip}`);
+}
+
+let _hasLocalMongosh = null;
+function hasLocalMongosh() {
+  if (_hasLocalMongosh !== null) return _hasLocalMongosh;
+  try {
+    execFileSync("which", ["mongosh"], { stdio: "ignore", timeout: 2000 });
+    _hasLocalMongosh = true;
+  } catch {
+    _hasLocalMongosh = false;
+  }
+  return _hasLocalMongosh;
+}
+
+function shouldUseSsh() {
+  if (VIA_SSH_ENV === "true") return true;
+  if (VIA_SSH_ENV === "false") return false;
+  return !hasLocalMongosh();
+}
+
+function getSshTargetForHost(host) {
+  const ip = String(host || "").split(":")[0];
+  return SSH_NODE_MAP.get(ip) || (ip ? `root@${ip}` : null);
+}
 
 function log(msg) {
   const line = `[${new Date().toISOString()}] [mongo-failover] ${msg}\n`;
@@ -131,6 +162,27 @@ function buildDirectUri(info, host) {
 
 function runMongosh(info, host, jsCode, timeoutMs = 12000) {
   const uri = buildDirectUri(info, host);
+  if (shouldUseSsh()) {
+    const sshTarget = getSshTargetForHost(host);
+    if (!sshTarget) throw new Error(`No SSH target found for ${host}`);
+    const out = execFileSync(
+      "ssh",
+      [
+        "-o", "BatchMode=yes",
+        "-o", "ConnectTimeout=4",
+        "-o", "StrictHostKeyChecking=no",
+        sshTarget,
+        `mongosh "${uri}" --quiet`,
+      ],
+      {
+        encoding: "utf8",
+        input: `${jsCode}\n`,
+        timeout: timeoutMs,
+        stdio: ["pipe", "pipe", "pipe"],
+      }
+    );
+    return out.trim();
+  }
   const out = execFileSync("mongosh", [uri, "--quiet", "--eval", jsCode], {
     encoding: "utf8",
     timeout: timeoutMs,
