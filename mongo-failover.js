@@ -203,11 +203,17 @@ function fetchNodeSnapshot(info, host) {
         votes: confById[m._id] ? Number(confById[m._id].votes ?? 1) : 1,
       }))
     };
-    print(JSON.stringify(out));
+    print("GUARDIAN_RS_JSON:" + JSON.stringify(out));
   `;
   const raw = runMongosh(info, host, js, 8000);
-  const lines = raw.split(/\r?\n/).filter(Boolean);
-  return JSON.parse(lines[lines.length - 1]);
+  const markerLine = raw
+    .split(/\r?\n/)
+    .find((l) => l.includes("GUARDIAN_RS_JSON:{"));
+  if (!markerLine) {
+    throw new Error(`No RS JSON marker in mongosh output: ${raw.slice(0, 200)}`);
+  }
+  const jsonStr = markerLine.slice(markerLine.indexOf("GUARDIAN_RS_JSON:{") + "GUARDIAN_RS_JSON:".length).trim();
+  return JSON.parse(jsonStr);
 }
 
 function inspectReplicaSet(info) {
