@@ -945,6 +945,7 @@ client.on("messageCreate", async (message) => {
         "- `!db` — ParkEase үндсэн сервер болон өгөгдлийн сангийн шалгалт — \$0",
         "- `!rs` — MongoDB replica set-ийн төлөв (PRIMARY/SECONDARY, priority, votes) — \$0",
         "- `!failover` — PRIMARY унасан үед эрүүл SECONDARY-г автоматаар PRIMARY болгох — \$0",
+        "- `!primary <ip>` — Сонгосон MongoDB гишүүнийг шууд PRIMARY болгох — \$0",
         "- `!pm2` — Ажиллаж буй програмуудын жагсаалт — \$0",
         "- `!uptime` — Саатлын түүх ба тасралтгүй ажилласан хувь — \$0",
         "- `!pause 15m` — Засвар/шинэчлэлтийн үед анхааруулга түр зогсоох (жишээ: `15m`, `1h`)",
@@ -1119,6 +1120,22 @@ client.on("messageCreate", async (message) => {
       return await message.channel.send({ embeds: [embed] });
     } catch (e) {
       return safeReply(`❌ \`!rs\` алдаа: ${e.message}`);
+    }
+  }
+
+  if (text.startsWith("!primary")) {
+    const ip = (text.split(/\s+/)[1] || "").trim();
+    if (!/^[0-9a-zA-Z.:-]+$/.test(ip)) {
+      return safeReply("Usage: `!primary <ip>` (жишээ: `!primary 103.143.40.181`)");
+    }
+    await safeReply(`🔄 \`${ip}\`-г PRIMARY болгож шилжүүлж байна...`);
+    try {
+      const out = await runShell(`node /opt/claude-guardian/mongo-failover.js --promote "${ip}"`);
+      return sendChunked(message.channel, "```json\n" + out.slice(0, 1850) + "\n```").catch((e) =>
+        console.error("Send error:", e.message)
+      );
+    } catch (e) {
+      return safeReply(`❌ \`!primary\` алдаа: ${e.message}`);
     }
   }
 

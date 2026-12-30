@@ -415,8 +415,110 @@ async function attemptFailover(info, snap, sourceLabel = "auto") {
   return { ok: false, message: msg, actions };
 }
 
+async function promoteSpecific(info, snap, requestedHost) {
+  const startedAt = Date.now();
+  const needle = String(requestedHost || "").trim();
+  const members = snap.members || [];
+  const target = members.find(
+    (m) => m.name === needle || m.name.split(":")[0] === needle.split(":")[0]
+  );
+  if (!target) {
+    return {
+      ok: false,
+      message: `Гишүүн олдсонгүй: \`${needle}\`. Боломжит: ${members.map((m) => m.name).join(", ")}`,
+    };
+  }
+  if (target.health !== 1) {
+    return { ok: false, message: `\`${target.name}\` эрүүл биш байна (health=${target.health}).` };
+  }
+  if (target.stateStr === "PRIMARY") {
+    return { ok: true, alreadyPrimary: true, newPrimary: target.name, snap };
+  }
+
+  const totalVoters = members.filter((m) => m.votes > 0).length || members.length;
+  const healthyVoters = members.filter((m) => m.health === 1 && m.votes > 0).length;
+  const majority = Math.floor(totalVoters / 2) + 1;
+  if (healthyVoters < majority) {
+    return {
+      ok: false,
+      message: `Quorum алдагдсан (${healthyVoters}/${totalVoters} амьд, хэрэгтэй: ${majority}).`,
+    };
+  }
+
+  const currentPrimary = members.find((m) => m.health === 1 && m.stateStr === "PRIMARY");
+  const configHost = currentPrimary ? currentPrimary.name : target.name;
+  const actions = [];
+
+  // Reconfig priorities on PRIMARY (target gets priority=2, others healthy get 1)
+  const reconfigJs = `
+    const cfg = rs.conf();
+    const targetHost = ${JSON.stringify(target.name)};
+    for (const m of cfg.members) {
+      if (m.host === targetHost) { m.priority = 2; m.votes = 1; }
+      else if (m.priority > 1) { m.priority = 1; }
+    }
+    rs.reconfig(cfg);
+    print("PROMOTE_RECONFIG_OK");
+  `;
+  try {
+    runMongosh(info, configHost, reconfigJs, 12000);
+    actions.push(`priority(${target.name}=2)`);
+    log(`PROMOTE_RECONFIG applied via ${configHost} -> ${target.name}`);
+  } catch (e) {
+    log(`PROMOTE_RECONFIG warning: ${redact(e.stderr || e.message)}`);
+  }
+
+  // Ask target to step up
+  try {
+    runMongosh(info, target.name, "printjson(rs.stepUp());", 12000);
+    actions.push(`rs.stepUp() on ${target.name}`);
+  } catch (e) {
+    log(`PROMOTE_STEPUP warning: ${redact(e.stderr || e.message)}`);
+    if (currentPrimary) {
+      try {
+        runMongosh(info, currentPrimary.name, "rs.stepDown(30);", 10000);
+        actions.push(`rs.stepDown(30) on ${currentPrimary.name}`);
+      } catch (e2) {
+        log(`PROMOTE_STEPDOWN warning: ${redact(e2.stderr || e2.message)}`);
+      }
+    }
+  }
+
+  const waitStart = Date.now();
+  while (Date.now() - waitStart < 15000) {
+    const check = inspectReplicaSet(info);
+    if (check.ok) {
+      const p = check.snap.members.find((m) => m.health === 1 && m.stateStr === "PRIMARY");
+      if (p && p.name === target.name) {
+        const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+        log(`PROMOTE_SUCCESS: ${target.name} (${elapsedSec}s)`);
+        await sendDiscordEmbed({
+          title: `🟢 PRIMARY шилжлээ → \`${target.name}\``,
+          description:
+            `${currentPrimary ? `Өмнөх: \`${currentPrimary.name}\` → ` : ""}Шинэ: \`${target.name}\` (${elapsedSec}с)\n` +
+            `**Үйлдэл:** ${actions.join(" → ")}\n\n` +
+            formatMembersTable(check.snap.members, p.optimeMs),
+          color: 2278750,
+          footer: { text: `RS: ${check.snap.set} • ${elapsedSec}с` },
+          timestamp: new Date().toISOString(),
+        });
+        return { ok: true, newPrimary: target.name, elapsedSec, actions, snap: check.snap };
+      }
+    }
+    await sleep(1500);
+  }
+
+  const elapsedSec = ((Date.now() - startedAt) / 1000).toFixed(1);
+  return {
+    ok: false,
+    message: `\`${target.name}\` PRIMARY болж чадсангүй (${elapsedSec}с).`,
+    actions,
+  };
+}
+
 async function main() {
   const mode = process.argv[2] || "--check";
+  const targetArg = process.argv[3] || "";
   const info = parseConnectionInfo();
   if (info.error) {
     if (mode === "--status") {
@@ -456,6 +558,16 @@ async function main() {
       })
     );
     process.exit(0);
+  }
+
+  if (mode === "--promote") {
+    if (!targetArg) {
+      console.log(JSON.stringify({ ok: false, message: "IP хаяг заана уу. Жишээ: !primary 103.143.40.181" }));
+      process.exit(1);
+    }
+    const result = await promoteSpecific(info, snap, targetArg);
+    console.log(JSON.stringify(result, null, 2));
+    process.exit(result.ok ? 0 : 1);
   }
 
   if (primary) {
