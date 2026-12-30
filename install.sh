@@ -37,11 +37,13 @@ mkdir -p "$INSTALL_DIR" "$CONFIG_DIR" /var/backups/nginx
 cp "$SCRIPT_DIR/package.json" "$INSTALL_DIR/"
 cp "$SCRIPT_DIR/discord-bot.js" "$INSTALL_DIR/"
 cp "$SCRIPT_DIR/guardian-monitor.sh" "$INSTALL_DIR/"
+cp "$SCRIPT_DIR/fast-critical-probe.sh" "$INSTALL_DIR/"
+cp "$SCRIPT_DIR/mongo-failover.js" "$INSTALL_DIR/"
 cp "$SCRIPT_DIR/ecosystem.config.js" "$INSTALL_DIR/"
-chmod +x "$INSTALL_DIR/guardian-monitor.sh"
+chmod +x "$INSTALL_DIR/guardian-monitor.sh" "$INSTALL_DIR/fast-critical-probe.sh" "$INSTALL_DIR/mongo-failover.js"
 
 # Fix potential CRLF line endings if copied from Windows
-sed -i 's/\r$//' "$INSTALL_DIR/guardian-monitor.sh"
+sed -i 's/\r$//' "$INSTALL_DIR/guardian-monitor.sh" "$INSTALL_DIR/fast-critical-probe.sh" "$INSTALL_DIR/mongo-failover.js"
 
 echo "=== 4. Installing Node dependencies (discord.js, dotenv) ==="
 cd "$INSTALL_DIR"

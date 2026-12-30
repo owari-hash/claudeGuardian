@@ -943,6 +943,8 @@ client.on("messageCreate", async (message) => {
         "**🛡️ Серверийн Хамгаалагч — Командууд:**",
         "- `!status` — Серверийн ерөнхий төлөв (CPU, RAM, Диск, PM2) — \$0",
         "- `!db` — ParkEase үндсэн сервер болон өгөгдлийн сангийн шалгалт — \$0",
+        "- `!rs` — MongoDB replica set-ийн төлөв (PRIMARY/SECONDARY, priority, votes) — \$0",
+        "- `!failover` — PRIMARY унасан үед эрүүл SECONDARY-г автоматаар PRIMARY болгох — \$0",
         "- `!pm2` — Ажиллаж буй програмуудын жагсаалт — \$0",
         "- `!uptime` — Саатлын түүх ба тасралтгүй ажилласан хувь — \$0",
         "- `!pause 15m` — Засвар/шинэчлэлтийн үед анхааруулга түр зогсоох (жишээ: `15m`, `1h`)",
@@ -1093,6 +1095,45 @@ client.on("messageCreate", async (message) => {
     );
   }
 
+  if (text === "!rs") {
+    try {
+      const out = await runShell(`node /opt/claude-guardian/mongo-failover.js --status`);
+      const data = JSON.parse(out);
+      if (!data.ok) {
+        return safeReply(`❌ **MongoDB RS алдаа:** ${data.error || "Unknown error"}`);
+      }
+      const embed = new EmbedBuilder()
+        .setTitle(`🗄️ MongoDB Replica Set: \`${data.set}\``)
+        .setColor(data.hasPrimary ? 0x22c55e : 0xef4444)
+        .setDescription(
+          [
+            `**PRIMARY:** ${data.primary ? `🟢 \`${data.primary}\`` : "🔴 **Байхгүй!**"}`,
+            `**Auto-failover:** ${data.autoFailover ? "🟢 Идэвхтэй" : "⚪ Унтраалттай"}` +
+              (data.autoForce ? " (`force:true` зөвшөөрөгдсөн)" : ""),
+            "",
+            data.formatted || "Гишүүн олдсонгүй.",
+          ].join("\n")
+        )
+        .setFooter({ text: `Queried: ${data.queriedHost} • !failover` })
+        .setTimestamp();
+      return await message.channel.send({ embeds: [embed] });
+    } catch (e) {
+      return safeReply(`❌ \`!rs\` алдаа: ${e.message}`);
+    }
+  }
+
+  if (text === "!failover") {
+    await safeReply("🔄 MongoDB replica set-ийг шалгаж, PRIMARY байхгүй бол эрүүл SECONDARY-г PRIMARY болгох гэж байна...");
+    try {
+      const out = await runShell(`node /opt/claude-guardian/mongo-failover.js --failover`);
+      return sendChunked(message.channel, "```json\n" + out.slice(0, 1850) + "\n```").catch((e) =>
+        console.error("Send error:", e.message)
+      );
+    } catch (e) {
+      return safeReply(`❌ \`!failover\` алдаа: ${e.message}`);
+    }
+  }
+
   if (text === "!status") {
     try {
       const payload = await buildStatusPayload();
@@ -1106,7 +1147,7 @@ client.on("messageCreate", async (message) => {
   if (text === "!update") {
     const repoDir = (process.env.GUARDIAN_REPO_DIR || "/root/claudeGuardian").trim();
     const out = await runShell(
-      `cd "${repoDir}" && git pull && cp POLICY.md /etc/claude-guardian/ && cp discord-bot.js guardian-monitor.sh fast-critical-probe.sh ecosystem.config.js /opt/claude-guardian/ && chmod +x /opt/claude-guardian/guardian-monitor.sh /opt/claude-guardian/fast-critical-probe.sh`
+      `cd "${repoDir}" && git pull && cp POLICY.md /etc/claude-guardian/ && cp discord-bot.js guardian-monitor.sh fast-critical-probe.sh mongo-failover.js ecosystem.config.js /opt/claude-guardian/ && chmod +x /opt/claude-guardian/guardian-monitor.sh /opt/claude-guardian/fast-critical-probe.sh /opt/claude-guardian/mongo-failover.js`
     );
     await sendChunked(message.channel, "🔄 **Guardian Update:**\n```\n" + out.slice(0, 1700) + "\n```\nRestarting bot now...").catch(() => {});
     try { fs.writeFileSync("/tmp/claude-guardian-updated-channel", message.channel.id); } catch {}

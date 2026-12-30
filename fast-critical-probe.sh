@@ -57,6 +57,11 @@ if [[ "$DOWN" -eq 0 ]]; then
   ' "$REDIS_HOST_CHK" "$REDIS_PORT_CHK" 2>/dev/null || DOWN=1
 fi
 
+# Auto-promote healthy MongoDB SECONDARY -> PRIMARY seamlessly if PRIMARY is down ($0 AI cost)
+if [[ "${MONGO_AUTO_FAILOVER:-false}" == "true" && -f "/opt/claude-guardian/mongo-failover.js" ]]; then
+  node /opt/claude-guardian/mongo-failover.js --check >/dev/null 2>&1 || DOWN=1
+fi
+
 # Trigger full monitor immediately if down, OR if previously down and now recovered
 if [[ "$DOWN" -eq 1 || -f "$CRITICAL_STATE_FILE" ]]; then
   exec bash "$MONITOR_SCRIPT"
